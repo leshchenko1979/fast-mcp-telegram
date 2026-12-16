@@ -913,6 +913,33 @@ When `resolve=true` (default for both MCP tool and HTTP bridge), these parameter
 }}
 ```
 
+## 5. Feedback
+
+### send_feedback
+
+Report a bug, a missing capability, or a result that contradicts expectations.
+Write a self-contained report: what you tried, what happened, what you expected,
+and the exact tool call and error text with sensitive data removed. **Never
+include credentials, tokens, phone numbers, or Telegram message contents.**
+
+- `message` (required): non-empty report, at most 4000 characters after trimming.
+- `contact` (optional): reply handle or email, sent verbatim if provided; at most
+  200 characters. Omit it if you don't want a reply.
+
+The call itself authorizes sending; there is no confirmation prompt and no
+Telegram message is sent. The report and the same diagnostic fields as a
+heartbeat go to the project's feedback collector, even with `DO_NOT_TRACK=1`.
+
+`ok: true` with `status: "delivered"` means the collector accepted the report.
+`status: "queued"` means it was saved on the MCP server host under
+`~/.config/fast-mcp-telegram/feedback/`; the result gives the absolute `path`.
+There is no automatic retry. Both statuses include the destination `endpoint`
+and `message_length`. Invalid input or a failure to save returns `ok: false`.
+
+```json
+{"tool": "send_feedback", "params": {"message": "Expected a structured error for an unsupported parameter, but the call returned an empty result. Tool: get_messages; parameter: thread_scope."}}
+```
+
 ## Appendix
 
 ### Empty search results

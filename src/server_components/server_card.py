@@ -65,7 +65,7 @@ def register_server_card_route(mcp_app: FastMCP) -> None:
                 "title": "Telegram MCP Server",
                 "description": (
                     "Multi-tenant Telegram gateway for AI agents — "
-                    "HTTP+stdio transport, 8 agent-optimized tools, "
+                    "HTTP+stdio transport, 9 agent-optimized tools, "
                     "MTProto User API"
                 ),
                 "version": __version__,

@@ -28,3 +28,4 @@ Concise records of significant technical decisions for fast-mcp-telegram.
 | [0010](0010-north-star-pivot.md) | North Star Pivot — Best Telegram Bridge for AI Agents | accepted (2026-06-15) |
 | [0011](0011-context-enrichment-for-search.md) | Context Enrichment for Message Search Results | accepted (2026-07-09) |
 | [0012](0012-empty-result-consistency.md) | Empty Result Consistency — Return Success, Not Error, for Zero-Result Queries | accepted (2026-07-09) |
+| [0013](0013-agent-authored-feedback.md) | Agent-authored feedback | accepted |

@@ -11,6 +11,8 @@ Schema:
     payload_hash    TEXT — SHA-256 of canonicalized payload (indexed)
     source_ip_hash  TEXT — SHA-256 of the request source IP
 
+A second identical table `feedback` holds agent-authored feedback (ADR 0013).
+
 Also bootstraps a `releases` table populated by scripts/sync_releases.py
 and queried by the Grafana release annotations.
 """
@@ -38,6 +40,17 @@ CREATE TABLE IF NOT EXISTS telemetry (
 );
 """
 
+_SQL_CREATE_FEEDBACK_TABLE = """
+CREATE TABLE IF NOT EXISTS feedback (
+    id              BIGSERIAL PRIMARY KEY,
+    received_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    instance_id     TEXT NOT NULL,
+    payload         JSONB NOT NULL,
+    payload_hash    TEXT NOT NULL,
+    source_ip_hash  TEXT NOT NULL
+);
+"""
+
 _SQL_CREATE_RELEASES_TABLE = """
 CREATE TABLE IF NOT EXISTS releases (
     tag_name        TEXT PRIMARY KEY,
@@ -54,6 +67,9 @@ _SQL_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_telemetry_instance_id ON telemetry(instance_id)",
     "CREATE INDEX IF NOT EXISTS idx_telemetry_received_at ON telemetry(received_at)",
     "CREATE INDEX IF NOT EXISTS idx_telemetry_payload_hash ON telemetry(payload_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_feedback_instance_id ON feedback(instance_id)",
+    "CREATE INDEX IF NOT EXISTS idx_feedback_received_at ON feedback(received_at)",
+    "CREATE INDEX IF NOT EXISTS idx_feedback_payload_hash ON feedback(payload_hash)",
     "CREATE INDEX IF NOT EXISTS idx_releases_published_at ON releases(published_at)",
 ]
 
@@ -90,6 +106,7 @@ class PgStorage:
         self._conn = psycopg2.connect(self._dsn, **_KEEPALIVES)
         with self._conn.cursor() as cur:
             cur.execute(_SQL_CREATE_TABLE)
+            cur.execute(_SQL_CREATE_FEEDBACK_TABLE)
             cur.execute(_SQL_CREATE_RELEASES_TABLE)
             for idx in _SQL_INDEXES:
                 cur.execute(idx)
@@ -240,6 +257,109 @@ class PgStorage:
                 cur.execute(
                     """
                     DELETE FROM telemetry
+                    WHERE received_at < NOW() - make_interval(days => %s)
+                    """,
+                    (retention_days,),
+                )
+                result = cur.rowcount
+            self._conn.commit()
+            return result
+
+        return self._execute(_do)
+
+    # ---- feedback table interface ----
+
+    def store_feedback(
+        self,
+        payload: PayloadLike,
+        source_ip_hash: str,
+        payload_hash: str,
+    ) -> None:
+        """Insert one feedback row into the ``feedback`` table."""
+        payload_json = json.dumps(payload.to_dict())
+
+        def _do() -> None:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO feedback
+                        (instance_id, payload, payload_hash, source_ip_hash)
+                    VALUES (%s, %s::jsonb, %s, %s)
+                    """,
+                    (payload.iid, payload_json, payload_hash, source_ip_hash),
+                )
+            self._conn.commit()
+
+        self._execute(_do)
+
+    def count_recent_feedback(self, instance_id: str, window_hours: int = 24) -> int:
+        """Count feedback rows for a given instance_id within a window."""
+
+        def _do() -> int:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM feedback
+                    WHERE instance_id = %s
+                      AND received_at >= NOW() - make_interval(hours => %s)
+                    """,
+                    (instance_id, window_hours),
+                )
+                row = cur.fetchone()
+                return row[0] if row else 0
+
+        return self._execute(_do)
+
+    def has_exact_feedback(self, payload_hash: str, window_seconds: int = 300) -> bool:
+        """Check for an identical feedback payload hash within the window."""
+
+        def _do() -> bool:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT 1 FROM feedback
+                    WHERE payload_hash = %s
+                      AND received_at >= NOW() - make_interval(secs => %s)
+                    LIMIT 1
+                    """,
+                    (payload_hash, window_seconds),
+                )
+                return cur.fetchone() is not None
+
+        return self._execute(_do)
+
+    def enforce_feedback_row_cap(self, max_rows: int = 100_000) -> int:
+        """Delete oldest feedback rows when count exceeds max_rows."""
+
+        def _do() -> int:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH boundary AS (
+                        SELECT id FROM feedback
+                        ORDER BY id DESC
+                        OFFSET %s LIMIT 1
+                    )
+                    DELETE FROM feedback
+                    WHERE id <= (SELECT id FROM boundary)
+                      AND EXISTS (SELECT 1 FROM boundary)
+                    """,
+                    (max_rows,),
+                )
+                result = cur.rowcount
+            self._conn.commit()
+            return result
+
+        return self._execute(_do)
+
+    def cleanup_feedback_ttl(self, retention_days: int = 365) -> int:
+        """Purge feedback rows older than retention_days."""
+
+        def _do() -> int:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM feedback
                     WHERE received_at < NOW() - make_interval(days => %s)
                     """,
                     (retention_days,),

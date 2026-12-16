@@ -1,7 +1,8 @@
 """Synchronous HTTP server for the telemetry collector.
 
-Serves the /v1/event endpoint and /health check using stdlib
-``http.server.ThreadingHTTPServer`` — no ASGI framework needed.
+Serves the /v1/event endpoint, the /v1/feedback endpoint (agent-authored
+feedback, ADR 0013) and /health using stdlib ``http.server.ThreadingHTTPServer``
+— no ASGI framework needed.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
 
 from app.services import (
     RateLimitError,
@@ -19,6 +21,7 @@ from app.services import (
     ValidationError,
     hash_source_ip,
     process_event,
+    process_feedback,
 )
 
 logger = logging.getLogger("collector")
@@ -27,6 +30,13 @@ logger = logging.getLogger("collector")
 # bad payload cannot flood the container log.
 MAX_REASON_CHARS = 300
 MAX_IID_CHARS = 16
+
+# Hard cap on the feedback request body.  A legitimate report is a few KB
+# at most (message ≤ 4000 chars + the heartbeat envelope); 16 KB leaves
+# room without letting a huge blob reach the parser.  Traefik's proxy
+# buffering cap (ADR 0006) is 10 KB for /v1/event; this is the app-level
+# backstop for /v1/feedback.
+MAX_FEEDBACK_BODY_BYTES = 16 * 1024
 
 
 def _identity(data: object) -> tuple[str, str, str]:
@@ -78,6 +88,8 @@ def create_handler(
     In tests, pass an in-memory ``storage`` backend.
     In production, ``main()`` builds a ``PgStorage`` and passes it here.
     """
+
+    feedback_lock = Lock()
 
     class TelemetryHandler(BaseHTTPRequestHandler):
         """Minimal HTTP handler for telemetry ingestion."""
@@ -133,12 +145,37 @@ def create_handler(
             return None
 
         def do_POST(self) -> None:
-            if self.path != "/v1/event":
+            if self.path not in ("/v1/event", "/v1/feedback"):
                 return self._json_response({"error": "not found"}, 404)
 
-            raw = self._read_body()
+            is_feedback = self.path == "/v1/feedback"
             client_ip = self.client_address[0]
             ip_hash = hash_source_ip(client_ip)
+
+            if is_feedback:
+                body_len = self._content_length()
+                if body_len is None:
+                    log_reject(422, "Invalid Content-Length header", ip_hash)
+                    return self._json_response(
+                        {"detail": "Invalid Content-Length header"}, 422
+                    )
+                if body_len > MAX_FEEDBACK_BODY_BYTES:
+                    # Answer before reading the body: the client gets a clear
+                    # 413 and the connection is closed so the unread bytes never
+                    # reach the JSON parser.
+                    self.close_connection = True
+                    log_reject(
+                        413,
+                        f"Body exceeds {MAX_FEEDBACK_BODY_BYTES} bytes "
+                        f"(Content-Length: {body_len})",
+                        ip_hash,
+                    )
+                    return self._json_response(
+                        {"detail": f"Body exceeds {MAX_FEEDBACK_BODY_BYTES} bytes"},
+                        413,
+                    )
+
+            raw = self._read_body()
 
             try:
                 data = json.loads(raw)
@@ -153,7 +190,12 @@ def create_handler(
                 )
 
             try:
-                process_event(data, client_ip, storage)
+                if is_feedback:
+                    with feedback_lock:
+                        process_feedback(data, client_ip, storage)
+                    self._log_feedback_accepted(data, ip_hash)
+                else:
+                    process_event(data, client_ip, storage)
                 self.send_response(204)
                 self.end_headers()
             except ValidationError as exc:
@@ -172,6 +214,33 @@ def create_handler(
                     _identity(data)[0],
                 )
                 self._json_response({"detail": "internal error"}, 500)
+
+        def _content_length(self) -> int | None:
+            """Parse Content-Length; ``None`` when it is malformed."""
+            try:
+                value = int(self.headers.get("Content-Length", 0))
+            except (TypeError, ValueError):
+                return None
+            return value if value >= 0 else None
+
+        def _log_feedback_accepted(self, data: dict, ip_hash: str) -> None:
+            """Log the fact of a stored feedback item WITHOUT its text.
+
+            The message (and contact) are user content: they live in the DB
+            row, never in the container log.  Only length + identity + ip_hash
+            are logged so the endpoint stays observable.
+            """
+            message = data.get("message")
+            length = len(message) if isinstance(message, str) else 0
+            iid, ver, os_name = _identity(data)
+            logger.info(
+                "feedback accepted len=%d iid=%s ver=%s os=%r ip_hash=%s",
+                length,
+                iid,
+                ver,
+                os_name,
+                ip_hash,
+            )
 
         def log_message(self, fmt: str, *args: object) -> None:
             """Access log — emitted only when LOG_LEVEL=DEBUG."""

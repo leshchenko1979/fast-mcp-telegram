@@ -20,6 +20,108 @@ from app.payload_validation import (
     validate_ver,
 )
 
+# Free-text feedback bounds (ADR 0013).  The client enforces the same caps
+# before sending; the collector rejects anything outside them.
+MAX_FEEDBACK_MESSAGE_CHARS = 4000
+MAX_FEEDBACK_CONTACT_CHARS = 200
+
+
+def _validate_envelope(payload: TelemetryPayload, errors: list[str]) -> None:
+    """Validate the shared heartbeat/feedback envelope fields into *errors*.
+
+    ``Literal[1]`` on ``v`` is not enforced by ``dataclass`` init —
+    Python does not check type annotations at runtime — so we
+    validate it manually along with length bounds and non-negativity.
+
+    Shared by ``TelemetryPayload`` and ``FeedbackPayload`` so the
+    null-``runtime`` / strict-int ``counters`` rules cannot drift apart
+    between the two models.
+    """
+    # --- v (Literal[1]) ---
+    if payload.v != 1:
+        errors.append(f"v must be 1, got {payload.v!r}")
+
+    # --- iid ---
+    validate_iid(payload.iid, errors)
+
+    # --- ts ---
+    validate_ts(payload.ts, errors)
+
+    # --- started_at ---
+    if not isinstance(payload.started_at, int) or isinstance(payload.started_at, bool):
+        errors.append("started_at must be an integer")
+    elif payload.started_at < 0:
+        errors.append(f"started_at must be >= 0, got {payload.started_at}")
+
+    # --- ver ---
+    validate_ver(payload.ver, errors)
+
+    # --- os ---
+    if not isinstance(payload.os, str):
+        errors.append("os must be a string")
+    elif len(payload.os) > 128:
+        errors.append(f"os exceeds 128 chars ({len(payload.os)})")
+
+    # --- py ---
+    if not isinstance(payload.py, str):
+        errors.append("py must be a string")
+    elif len(payload.py) > 32:
+        errors.append(f"py exceeds 32 chars ({len(payload.py)})")
+
+    # --- features ---
+    if not isinstance(payload.features, dict):
+        errors.append("features must be a dict")
+    else:
+        if len(payload.features) > 256:
+            errors.append(f"features has {len(payload.features)} keys (max 256)")
+        for k in payload.features:
+            if not isinstance(k, str) or not k:
+                errors.append("feature keys must be non-empty strings")
+                break
+            if len(k) > 128:
+                errors.append(f"feature key {k!r} exceeds 128 chars")
+                break
+
+    # --- runtime / counters ---
+    #
+    # Two different rules, deliberately not shared:
+    #
+    # ``runtime`` values may be ``int`` *or* ``None``.  ``memory_kb``
+    # is the RSS of the client process, read from /proc/self/status,
+    # which only exists on Linux — non-Linux clients (macOS/Windows)
+    # send ``null`` for it by design (see ADR 0005 and
+    # ``src.telemetry._get_rss_kb``).  The key is optional and null
+    # is a valid value, so rejecting it silently drops every event
+    # from those platforms.
+    #
+    # ``counters`` values are strictly non-negative ints: they are
+    # accumulating totals, never absent by platform.
+    if not isinstance(payload.runtime, dict):
+        errors.append("runtime must be a dict")
+    else:
+        for k, val in payload.runtime.items():
+            if val is None:
+                continue
+            if not isinstance(val, int) or isinstance(val, bool):
+                errors.append(
+                    f"runtime.{k!r} must be int or null, got {type(val).__name__}"
+                )
+                break
+            if val < 0:
+                errors.append(f"runtime.{k!r} must be >= 0, got {val}")
+                break
+
+    if not isinstance(payload.counters, dict):
+        errors.append("counters must be a dict")
+    else:
+        for k, val in payload.counters.items():
+            if not isinstance(val, int) or isinstance(val, bool):
+                errors.append(f"counters.{k!r} must be int, got {type(val).__name__}")
+                break
+            if val < 0:
+                errors.append(f"counters.{k!r} must be >= 0, got {val}")
+                break
+
 
 @dataclass
 class TelemetryPayload:
@@ -45,101 +147,9 @@ class TelemetryPayload:
     tools: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Validate all field constraints.
-
-        ``Literal[1]`` on ``v`` is not enforced by ``dataclass`` init —
-        Python does not check type annotations at runtime — so we
-        validate it manually along with length bounds and non-negativity.
-        """
+        """Validate all field constraints."""
         errors: list[str] = []
-
-        # --- v (Literal[1]) ---
-        if self.v != 1:
-            errors.append(f"v must be 1, got {self.v!r}")
-
-        # --- iid ---
-        validate_iid(self.iid, errors)
-
-        # --- ts ---
-        validate_ts(self.ts, errors)
-
-        # --- started_at ---
-        if not isinstance(self.started_at, int) or isinstance(self.started_at, bool):
-            errors.append("started_at must be an integer")
-        elif self.started_at < 0:
-            errors.append(f"started_at must be >= 0, got {self.started_at}")
-
-        # --- ver ---
-        validate_ver(self.ver, errors)
-
-        # --- os ---
-        if not isinstance(self.os, str):
-            errors.append("os must be a string")
-        elif len(self.os) > 128:
-            errors.append(f"os exceeds 128 chars ({len(self.os)})")
-
-        # --- py ---
-        if not isinstance(self.py, str):
-            errors.append("py must be a string")
-        elif len(self.py) > 32:
-            errors.append(f"py exceeds 32 chars ({len(self.py)})")
-
-        # --- features ---
-        if not isinstance(self.features, dict):
-            errors.append("features must be a dict")
-        else:
-            if len(self.features) > 256:
-                errors.append(f"features has {len(self.features)} keys (max 256)")
-            for k in self.features:
-                if not isinstance(k, str) or not k:
-                    errors.append("feature keys must be non-empty strings")
-                    break
-                if len(k) > 128:
-                    errors.append(f"feature key {k!r} exceeds 128 chars")
-                    break
-
-        # --- runtime / counters ---
-        #
-        # Two different rules, deliberately not shared:
-        #
-        # ``runtime`` values may be ``int`` *or* ``None``.  ``memory_kb``
-        # is the RSS of the client process, read from /proc/self/status,
-        # which only exists on Linux — non-Linux clients (macOS/Windows)
-        # send ``null`` for it by design (see ADR 0005 and
-        # ``src.telemetry._get_rss_kb``).  The key is optional and null
-        # is a valid value, so rejecting it silently drops every event
-        # from those platforms.
-        #
-        # ``counters`` values are strictly non-negative ints: they are
-        # accumulating totals, never absent by platform.
-        if not isinstance(self.runtime, dict):
-            errors.append("runtime must be a dict")
-        else:
-            for k, val in self.runtime.items():
-                if val is None:
-                    continue
-                if not isinstance(val, int) or isinstance(val, bool):
-                    errors.append(
-                        f"runtime.{k!r} must be int or null, got {type(val).__name__}"
-                    )
-                    break
-                if val < 0:
-                    errors.append(f"runtime.{k!r} must be >= 0, got {val}")
-                    break
-
-        if not isinstance(self.counters, dict):
-            errors.append("counters must be a dict")
-        else:
-            for k, val in self.counters.items():
-                if not isinstance(val, int) or isinstance(val, bool):
-                    errors.append(
-                        f"counters.{k!r} must be int, got {type(val).__name__}"
-                    )
-                    break
-                if val < 0:
-                    errors.append(f"counters.{k!r} must be >= 0, got {val}")
-                    break
-
+        _validate_envelope(self, errors)
         if errors:
             raise ValidationError("; ".join(errors))
 
@@ -160,3 +170,53 @@ class TelemetryPayload:
         Raises ``ValidationError`` on any issue.
         """
         return construct_from_dict(cls, data)
+
+
+@dataclass
+class FeedbackPayload(TelemetryPayload):
+    """Schema for agent-authored feedback (ADR 0013).
+
+    The same envelope as ``TelemetryPayload`` (the client sends
+    ``gather_payload()`` with two extra keys) plus the free-text
+    ``message`` and an optional ``contact`` handle so the maintainer can
+    reply.  Subclassing keeps the envelope rules in one place; the
+    feedback-specific bounds are checked in :func:`_validate_feedback`.
+    """
+
+    message: str = ""
+    contact: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate envelope + feedback fields, collecting every error."""
+        errors: list[str] = []
+        _validate_envelope(self, errors)
+        _validate_feedback(self, errors)
+        if errors:
+            raise ValidationError("; ".join(errors))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FeedbackPayload:
+        """Construct and validate from a raw dict, rejecting extra keys."""
+        return construct_from_dict(cls, data)
+
+
+def _validate_feedback(payload: FeedbackPayload, errors: list[str]) -> None:
+    """Validate the free-text feedback fields into *errors*."""
+    message = payload.message
+    if not isinstance(message, str):
+        errors.append("message must be a string")
+    elif not message.strip():
+        errors.append("message must not be empty")
+    elif len(message) > MAX_FEEDBACK_MESSAGE_CHARS:
+        errors.append(
+            f"message exceeds {MAX_FEEDBACK_MESSAGE_CHARS} chars ({len(message)})"
+        )
+
+    contact = payload.contact
+    if contact is not None:
+        if not isinstance(contact, str):
+            errors.append("contact must be a string or null")
+        elif len(contact) > MAX_FEEDBACK_CONTACT_CHARS:
+            errors.append(
+                f"contact exceeds {MAX_FEEDBACK_CONTACT_CHARS} chars ({len(contact)})"
+            )

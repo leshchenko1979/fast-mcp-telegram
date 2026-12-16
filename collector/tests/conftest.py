@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.services import PayloadLike
 
-from collector.tests._helpers import make_nested_payload
+from collector.tests._helpers import make_feedback_payload, make_nested_payload
 
 
 def pytest_configure(config):
@@ -33,10 +33,15 @@ def pytest_configure(config):
 
 
 class InMemoryStorage:
-    """In-memory storage backend for testing."""
+    """In-memory storage backend for testing.
+
+    ``events`` holds the telemetry table; ``feedback`` is the separate
+    feedback table (same row shape, same index-ish semantics).
+    """
 
     def __init__(self):
         self.events: list[dict] = []
+        self.feedback: list[dict] = []
 
     def store(
         self,
@@ -88,8 +93,53 @@ class InMemoryStorage:
         self.events = [e for e in self.events if e["received_at"] >= cutoff]
         return before - len(self.events)
 
+    def store_feedback(
+        self,
+        payload: PayloadLike,
+        source_ip_hash: str,
+        payload_hash: str,
+    ) -> None:
+        self.feedback.append(
+            {
+                "payload": payload,
+                "source_ip_hash": source_ip_hash,
+                "received_at": datetime.now(UTC),
+                "payload_hash": payload_hash,
+            }
+        )
+
+    def count_recent_feedback(self, instance_id: str, window_hours: int = 24) -> int:
+        cutoff = datetime.now(UTC) - timedelta(hours=window_hours)
+        return sum(
+            1
+            for e in self.feedback
+            if e["payload"].iid == instance_id and e["received_at"] >= cutoff
+        )
+
+    def has_exact_feedback(self, payload_hash: str, window_seconds: int = 300) -> bool:
+        cutoff = datetime.now(UTC) - timedelta(seconds=window_seconds)
+        return any(
+            e["payload_hash"] == payload_hash and e["received_at"] >= cutoff
+            for e in self.feedback
+        )
+
+    def enforce_feedback_row_cap(self, max_rows: int = 100_000) -> int:
+        if len(self.feedback) <= max_rows:
+            return 0
+        keep = self.feedback[-max_rows:]
+        removed = len(self.feedback) - len(keep)
+        self.feedback = keep
+        return removed
+
+    def cleanup_feedback_ttl(self, retention_days: int = 365) -> int:
+        cutoff = datetime.now(UTC) - timedelta(days=retention_days)
+        before = len(self.feedback)
+        self.feedback = [e for e in self.feedback if e["received_at"] >= cutoff]
+        return before - len(self.feedback)
+
     def close(self) -> None:
         self.events.clear()
+        self.feedback.clear()
 
 
 # ---- Fixtures ----
@@ -105,6 +155,12 @@ def storage():
 def valid_payload_data():
     """A valid telemetry payload as a dict (matches gather_payload)."""
     return make_nested_payload()
+
+
+@pytest.fixture
+def valid_feedback_data():
+    """A valid feedback payload as a dict (heartbeat envelope + message)."""
+    return make_feedback_payload()
 
 
 class _TestClient:

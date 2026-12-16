@@ -372,3 +372,27 @@ IncludeSensitive = Annotated[
         )
     ),
 ]
+
+
+# --- send_feedback ---
+
+FeedbackMessage = Annotated[
+    str,
+    Field(
+        description=(
+            "Self-contained report (max 4000 chars): what was tried, what "
+            "happened, what was expected, and the exact call + error text with sensitive data removed. "
+            "Never include credentials, tokens, phone numbers, or message contents."
+        )
+    ),
+]
+
+FeedbackContact = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Optional reply-to handle or email so the maintainer can follow up "
+            "(max 200 chars). Omit if you do not want a reply."
+        )
+    ),
+]

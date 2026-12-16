@@ -20,6 +20,8 @@ from src.server_components.mcp_tool_types import (
     ContactFirstName,
     ContactLastName,
     ContextWindow,
+    FeedbackContact,
+    FeedbackMessage,
     FilesListParam,
     FilterParam,
     FromUser,
@@ -55,6 +57,7 @@ from src.server_components.session_acl import enforce_session_acl
 from src.telemetry import metrics, sanitize_error_trace
 from src.tools.chat_discovery.chat_info import get_chat_info_impl
 from src.tools.chat_discovery.find_chats import find_chats_impl
+from src.tools.feedback import send_feedback_impl
 from src.tools.messages import (
     edit_message_impl,
     send_message_impl,
@@ -63,6 +66,7 @@ from src.tools.messages import (
 from src.tools.mtproto import invoke_mtproto_impl
 from src.tools.return_types import (
     ChatInfoResult,
+    FeedbackResult,
     FindChatsResult,
     MtprotoResult,
     SearchResult,
@@ -175,6 +179,31 @@ _DESC_INVOKE_MTPROTO = _tool_description(
 )
 
 
+_DESC_SEND_FEEDBACK = _tool_description(
+    "Report a bug, a missing capability, or a result that contradicted "
+    "expectations to the maintainer. You author the report; the call IS the "
+    "consent — there is no confirmation prompt and no delivery-now flag. "
+    "Use it when a tool fails, errors in an unexpected way, returns a result "
+    "that contradicts its documentation, or when a capability you needed is "
+    "missing. "
+    "Write a SELF-CONTAINED report: what you tried, what happened, what you "
+    "expected, and the exact call + error text (tool name, arguments, error "
+    "string, with sensitive data removed). The maintainer has no access to your conversation, so a report "
+    "that only says 'it did not work' cannot be acted on. "
+    "NEVER include credentials, tokens, phone numbers, or message contents in "
+    "message or contact. "
+    "message is required (max 4000 chars); contact is an optional handle or "
+    "email so the maintainer can reply (max 200 chars, sent verbatim). "
+    "Success: dict with ok=true and status='delivered' (endpoint, "
+    "message_length, http_status), or status='queued' plus path when the "
+    "network failed and the payload was spooled to a local file. "
+    "Error: dict with ok=false and error string (e.g. empty or over-cap "
+    "message). "
+    "This tool is not Telegram messaging: it does not send a message to any "
+    "chat, and it works even when DO_NOT_TRACK=1.",
+)
+
+
 def _matches_default(value: Any, default: Any) -> bool:
     """Best-effort: is *value* the simple scalar default?
 
@@ -188,7 +217,10 @@ def _matches_default(value: Any, default: Any) -> bool:
 
 
 def mcp_tool_with_restrictions(
-    operation_name: str, *, allow_bot_sessions: bool = False
+    operation_name: str,
+    *,
+    allow_bot_sessions: bool = False,
+    errors_as_results: bool = False,
 ):
     """
     Combined decorator for MCP tools: error handling, ACL, auth context, bot restrictions.
@@ -199,7 +231,8 @@ def mcp_tool_with_restrictions(
 
     Args:
         operation_name: Name of the operation for error reporting and bot restrictions
-        allow_bot_sessions: When True, skip bot restriction (for MTProto bridge tools)
+        allow_bot_sessions: When True, skip the Telegram bot-session check
+        errors_as_results: Preserve structured application errors as tool results
     """
 
     def decorator(func):
@@ -254,9 +287,10 @@ def mcp_tool_with_restrictions(
 
         decorated_func = _telemetry_wrapper
         decorated_func = enforce_session_acl(operation_name)(decorated_func)
-        decorated_func = server_errors.with_error_handling(operation_name)(
-            decorated_func
-        )
+        if not errors_as_results:
+            decorated_func = server_errors.with_error_handling(operation_name)(
+                decorated_func
+            )
         decorated_func = server_auth.require_auth(decorated_func)
         if allow_bot_sessions:
             return decorated_func
@@ -486,6 +520,26 @@ def register_tools(mcp: FastMCP) -> None:
             schedule_date=schedule_date,
             save_as_draft=save_as_draft,
         )
+
+    @mcp.tool(
+        description=_DESC_SEND_FEEDBACK,
+        annotations=ToolAnnotations(
+            title="Send feedback",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        ),
+    )
+    @mcp_tool_with_restrictions(
+        "send_feedback", allow_bot_sessions=True, errors_as_results=True
+    )
+    async def send_feedback(
+        message: FeedbackMessage,
+        contact: FeedbackContact = None,
+    ) -> FeedbackResult:
+        """Report a bug or missing capability to the maintainer (full doc URL in tool description)."""
+        return await send_feedback_impl(message=message, contact=contact)
 
     @mcp.tool(
         description=_DESC_INVOKE_MTPROTO,

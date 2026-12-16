@@ -11,7 +11,7 @@ success payload *or* a standardised error dict (``ok: false, error, ...``).
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 # ---------------------------------------------------------------------------
 # Shared error fields (mixed into every result type)
@@ -145,3 +145,23 @@ class MtprotoResult(_ErrorFields, total=False):
     # structured_content, so the scalar is carried under this key. Typed Any
     # because the wrapped value may be a bool, int or str.
     result: Any
+
+
+# ---------------------------------------------------------------------------
+# Agent feedback  (send_feedback)
+# ---------------------------------------------------------------------------
+
+
+class FeedbackResult(_ErrorFields, total=False):
+    """Return type for ``send_feedback``.
+
+    ``status`` is ``"delivered"`` (HTTP 2xx) or ``"queued"`` (the POST
+    failed and the payload was spooled to ``path``).
+    """
+
+    status: Literal["delivered", "queued"]
+    endpoint: str
+    message_length: int
+    http_status: int | None
+    path: str
+    detail: str
