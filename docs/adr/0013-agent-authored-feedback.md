@@ -10,7 +10,7 @@ agents' conversations or Telegram messages.
 
 ## Decision
 
-Register `send_feedback` as the ninth MCP tool. The agent writes the report;
+Register `report_issue` as the ninth MCP tool. The agent writes the report;
 the tool call is consent to send it. `DO_NOT_TRACK` still applies to passive
 telemetry, not this explicit report. The tool warns against including secrets,
 phone numbers, or Telegram message contents. An optional contact is sent

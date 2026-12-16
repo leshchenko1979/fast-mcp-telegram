@@ -57,7 +57,7 @@ from src.server_components.session_acl import enforce_session_acl
 from src.telemetry import metrics, sanitize_error_trace
 from src.tools.chat_discovery.chat_info import get_chat_info_impl
 from src.tools.chat_discovery.find_chats import find_chats_impl
-from src.tools.feedback import send_feedback_impl
+from src.tools.feedback import report_issue_impl
 from src.tools.messages import (
     edit_message_impl,
     send_message_impl,
@@ -179,7 +179,7 @@ _DESC_INVOKE_MTPROTO = _tool_description(
 )
 
 
-_DESC_SEND_FEEDBACK = _tool_description(
+_DESC_REPORT_ISSUE = _tool_description(
     "Report a bug, a missing capability, or a result that contradicted "
     "expectations to the maintainer. You author the report; the call IS the "
     "consent — there is no confirmation prompt and no delivery-now flag. "
@@ -522,9 +522,9 @@ def register_tools(mcp: FastMCP) -> None:
         )
 
     @mcp.tool(
-        description=_DESC_SEND_FEEDBACK,
+        description=_DESC_REPORT_ISSUE,
         annotations=ToolAnnotations(
-            title="Send feedback",
+            title="Report issue",
             readOnlyHint=False,
             destructiveHint=False,
             idempotentHint=False,
@@ -532,14 +532,14 @@ def register_tools(mcp: FastMCP) -> None:
         ),
     )
     @mcp_tool_with_restrictions(
-        "send_feedback", allow_bot_sessions=True, errors_as_results=True
+        "report_issue", allow_bot_sessions=True, errors_as_results=True
     )
-    async def send_feedback(
+    async def report_issue(
         message: FeedbackMessage,
         contact: FeedbackContact = None,
     ) -> FeedbackResult:
         """Report a bug or missing capability to the maintainer (full doc URL in tool description)."""
-        return await send_feedback_impl(message=message, contact=contact)
+        return await report_issue_impl(message=message, contact=contact)
 
     @mcp.tool(
         description=_DESC_INVOKE_MTPROTO,
