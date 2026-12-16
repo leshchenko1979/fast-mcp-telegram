@@ -29,7 +29,7 @@ async def test_delivered_even_with_do_not_track(monkeypatch, envelope, capsys):
     transport.return_value.__enter__.return_value.status = 204
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
-    result = await feedback.send_feedback_impl("  Example report  ", " @example ")
+    result = await feedback.report_issue_impl("  Example report  ", " @example ")
 
     request = transport.call_args.args[0]
     assert request.full_url == telemetry.FEEDBACK_ENDPOINT
@@ -56,7 +56,7 @@ async def test_failed_delivery_spools_exact_payload(monkeypatch, envelope, statu
         else HTTPError(telemetry.FEEDBACK_ENDPOINT, status, "rejected", {}, None)
     )
     monkeypatch.setattr("urllib.request.urlopen", MagicMock(side_effect=error))
-    result = await feedback.send_feedback_impl("Example report")
+    result = await feedback.report_issue_impl("Example report")
     assert result["ok"] is True
     assert result["status"] == "queued"
     assert result["http_status"] == status
@@ -73,7 +73,7 @@ async def test_failed_delivery_spools_exact_payload(monkeypatch, envelope, statu
 async def test_invalid_input_does_not_send(monkeypatch, message, contact):
     gather = MagicMock(side_effect=AssertionError("invalid report reached gather"))
     monkeypatch.setattr(feedback, "gather_payload", gather)
-    result = await feedback.send_feedback_impl(message, contact)
+    result = await feedback.report_issue_impl(message, contact)
     assert result["ok"] is False
     assert result["error"]
     gather.assert_not_called()
@@ -88,17 +88,17 @@ async def test_registered_contract(monkeypatch, envelope):
     async with Client(server) as client:
         tools = await client.list_tools()
         assert len(tools) == 9
-        tool = next(t for t in tools if t.name == "send_feedback")
+        tool = next(t for t in tools if t.name == "report_issue")
         assert set(tool.inputSchema["properties"]) == {"message", "contact"}
         assert tool.inputSchema["required"] == ["message"]
         assert (
             "credentials, tokens, phone numbers, or message contents"
             in tool.description
         )
-        rejected = await client.call_tool("send_feedback", {"message": " "})
+        rejected = await client.call_tool("report_issue", {"message": " "})
         assert rejected.structured_content["ok"] is False
         queued = await client.call_tool(
-            "send_feedback", {"message": "report", "contact": None}
+            "report_issue", {"message": "report", "contact": None}
         )
         assert queued.structured_content["status"] == "queued"
         assert Path(queued.structured_content["path"]).is_file()

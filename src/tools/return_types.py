@@ -148,12 +148,12 @@ class MtprotoResult(_ErrorFields, total=False):
 
 
 # ---------------------------------------------------------------------------
-# Agent feedback  (send_feedback)
+# Agent feedback  (report_issue)
 # ---------------------------------------------------------------------------
 
 
 class FeedbackResult(_ErrorFields, total=False):
-    """Return type for ``send_feedback``.
+    """Return type for ``report_issue``.
 
     ``status`` is ``"delivered"`` (HTTP 2xx) or ``"queued"`` (the POST
     failed and the payload was spooled to ``path``).

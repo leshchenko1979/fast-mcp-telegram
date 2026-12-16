@@ -915,7 +915,7 @@ When `resolve=true` (default for both MCP tool and HTTP bridge), these parameter
 
 ## 5. Feedback
 
-### send_feedback
+### report_issue
 
 Report a bug, a missing capability, or a result that contradicts expectations.
 Write a self-contained report: what you tried, what happened, what you expected,
@@ -937,7 +937,7 @@ There is no automatic retry. Both statuses include the destination `endpoint`
 and `message_length`. Invalid input or a failure to save returns `ok: false`.
 
 ```json
-{"tool": "send_feedback", "params": {"message": "Expected a structured error for an unsupported parameter, but the call returned an empty result. Tool: get_messages; parameter: thread_scope."}}
+{"tool": "report_issue", "params": {"message": "Expected a structured error for an unsupported parameter, but the call returned an empty result. Tool: get_messages; parameter: thread_scope."}}
 ```
 
 ## Appendix

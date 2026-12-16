@@ -374,7 +374,7 @@ IncludeSensitive = Annotated[
 ]
 
 
-# --- send_feedback ---
+# --- report_issue ---
 
 FeedbackMessage = Annotated[
     str,

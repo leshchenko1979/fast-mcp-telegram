@@ -31,7 +31,7 @@ def test_every_tool_sets_all_three_hints_explicitly():
         AssertionError: If the registered tool set or any hint is incomplete.
     """
     tools = asyncio.run(_list_tools())
-    assert {t.name for t in tools} == READ_ONLY | WRITES | {"send_feedback"}
+    assert {t.name for t in tools} == READ_ONLY | WRITES | {"report_issue"}
     for tool in tools:
         ann = tool.annotations
         assert ann is not None, tool.name
@@ -51,8 +51,8 @@ def test_hints_match_what_each_tool_does():
     for name in READ_ONLY:
         assert tools[name].readOnlyHint is True, name
         assert tools[name].destructiveHint is False, name
-    assert tools["send_feedback"].readOnlyHint is False
-    assert tools["send_feedback"].destructiveHint is False
+    assert tools["report_issue"].readOnlyHint is False
+    assert tools["report_issue"].destructiveHint is False
     for name in WRITES:
         assert tools[name].readOnlyHint is False, name
         assert tools[name].destructiveHint is True, name

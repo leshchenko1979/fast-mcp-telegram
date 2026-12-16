@@ -30,7 +30,7 @@ from src.utils.error_handling import (
 
 logger = logging.getLogger(__name__)
 
-OPERATION = "send_feedback"
+OPERATION = "report_issue"
 
 MAX_FEEDBACK_MESSAGE_CHARS = 4000
 """Maximum length of the feedback message body."""
@@ -160,7 +160,7 @@ def _validate(message: Any, contact: Any) -> tuple[str, str | None, dict | None]
     return trimmed, contact, None
 
 
-async def send_feedback_impl(
+async def report_issue_impl(
     message: str,
     contact: str | None = None,
 ) -> dict[str, Any]:
@@ -229,7 +229,7 @@ async def send_feedback_impl(
         }
 
     logger.info(
-        "send_feedback: queued to %s (delivery failed: %s, len=%d)",
+        "report_issue: queued to %s (delivery failed: %s, len=%d)",
         spool_path,
         delivery_note,
         message_length,
