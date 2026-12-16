@@ -82,6 +82,7 @@ def pg_storage():
     # Wipe any leftover data from previous runs
     with storage._conn.cursor() as cur:
         cur.execute("DELETE FROM telemetry")
+        cur.execute("DELETE FROM feedback")
     storage._conn.commit()
 
     yield storage
@@ -89,6 +90,7 @@ def pg_storage():
     # Cleanup
     with storage._conn.cursor() as cur:
         cur.execute("DELETE FROM telemetry")
+        cur.execute("DELETE FROM feedback")
     storage._conn.commit()
     storage.close()
 
@@ -376,3 +378,25 @@ class TestE2ECollect:
         with pg_storage._conn.cursor() as cur:
             cur.execute("SELECT 1 FROM telemetry WHERE instance_id = 'old-test'")
             assert cur.fetchone() is None
+
+
+def test_feedback_is_stored_and_deduplicated_in_postgres(
+    client, pg_storage, valid_payload
+):
+    payload = {
+        **valid_payload,
+        "tools": {},
+        "message": "PostgreSQL feedback test",
+        "contact": None,
+    }
+    assert client.post("/v1/feedback", json=payload).status_code == 204
+    assert client.post("/v1/feedback", json=payload).status_code == 204
+    assert _count_rows(pg_storage) == 0
+    with pg_storage._conn.cursor() as cur:
+        cur.execute("SELECT instance_id, payload, source_ip_hash FROM feedback")
+        rows = cur.fetchall()
+    assert len(rows) == 1
+    iid, stored, ip_hash = rows[0]
+    assert iid == payload["iid"]
+    assert stored == payload
+    assert len(ip_hash) == 64

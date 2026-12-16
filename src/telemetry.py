@@ -47,6 +47,9 @@ def sanitize_error_trace(exc: BaseException) -> str:
 TELEMETRY_ENDPOINT = "https://fast-mcp-telegram-telemetry.l1979.ru/v1/event"
 """Stable URL baked into each release.  The destination may 301-forward."""
 
+FEEDBACK_ENDPOINT = "https://fast-mcp-telegram-telemetry.l1979.ru/v1/feedback"
+"""Collection endpoint for agent-authored feedback (ADR 0013)."""
+
 _DEFAULT_CONFIG_DIR = Path.home() / ".config" / "fast-mcp-telegram"
 """Directory where the instance-id file lives."""
 
@@ -407,33 +410,58 @@ async def telemetry_task() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _post_json(payload: dict, label: str) -> None:
+def _post_json(
+    payload: dict,
+    label: str,
+    *,
+    endpoint: str | None = None,
+    timeout: float = 10.0,
+    honor_debug: bool = True,
+) -> int | None:
     """POST JSON to the telemetry endpoint. Blocking — caller must be in a thread.
+
+    Never raises: a failed POST is logged at DEBUG level, matching the
+    heartbeat contract (telemetry must never break a tool call).
 
     Args:
         payload: JSON-serialisable dict to send.
         label: Debug label (e.g. ``"TELEMETRY"`` or ``"AUTH_TELEMETRY"``).
+        endpoint: Override destination URL; defaults to ``TELEMETRY_ENDPOINT``.
+        timeout: Socket timeout in seconds.
+        honor_debug: When true (the default), ``MCP_TELEMETRY_DEBUG=1`` prints
+            the payload to stderr instead of sending. Feedback passes false:
+            a composed message is not telemetry, so the debug switch must not
+            swallow it.
+
+    Returns:
+        The HTTP status code on a response (2xx or not), or ``None`` when the
+        request never got a response (network error / debug print).
     """
     import urllib.error
     import urllib.request
 
-    if os.environ.get("MCP_TELEMETRY_DEBUG", "").strip() == "1":
+    target = endpoint or TELEMETRY_ENDPOINT
+
+    if honor_debug and os.environ.get("MCP_TELEMETRY_DEBUG", "").strip() == "1":
         print(label, json.dumps(payload, indent=2), file=sys.stderr)
-        return
+        return None
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
-        TELEMETRY_ENDPOINT,
+        target,
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        urllib.request.urlopen(req, timeout=10)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status)
     except urllib.error.HTTPError as exc:
-        logger.debug("%s: HTTP %s from %s", label, exc.code, TELEMETRY_ENDPOINT)
+        logger.debug("%s: HTTP %s from %s", label, exc.code, target)
+        return int(exc.code)
     except (OSError, urllib.error.URLError) as exc:
         logger.debug("%s: network error — %s", label, exc)
+        return None
 
 
 # ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@ Last updated: 2026-06-17.
 
 ## North star
 
-**The best Telegram bridge for AI agents** — 8 consolidated tools, MTProto access, zero-friction setup. Optimize for reliability, agent correctness, and distribution. Multi-user `http-auth` hosting is a downstream capability, not the organizing principle.
+**The best Telegram bridge for AI agents** — 9 consolidated tools, MTProto access, zero-friction setup. Optimize for reliability, agent correctness, and distribution. Multi-user `http-auth` hosting is a downstream capability, not the organizing principle.
 
 > **Why the shift?** Telemetry (ADR 0005) — collected from 24 instances over the 4-day window 2026-06-11 to 2026-06-15, stored in the anonymous telemetry PostgreSQL DB at fast-mcp-telegram-telemetry.l1979.ru — shows 96% of instances (23/24) run stdio local mode. Nobody uses ACL, bot tokens, or MTProto proxy. The actual user base wants a local Telegram MCP tool — not a multi-tenant gateway. The previous North Star ("shared http-auth multi-user hosting") organized the roadmap around a user segment that doesn't exist yet. This version reflects reality: make the tool excellent first, then extend to multi-user when there's evidence of demand.
 

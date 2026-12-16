@@ -64,6 +64,15 @@ Accepts the TelemetryPayload JSON schema defined in `app/models.py`:
 Rate limit: 100 events per instance_id per 24 hours (configurable).
 Dedup: exact payload match within 5 minutes → silently ignored.
 
+### `POST /v1/feedback`
+
+Accepts the heartbeat envelope (including `tools`) plus a required `message`
+(1–4000 characters) and optional `contact` (string up to 200 characters, or
+null). Returns `204` for accepted or deduplicated reports, `422` for invalid
+payloads, `413` above 16 KiB, and `429` above 20 reports per instance per day.
+The separate `feedback` table deduplicates exact payloads for 300 seconds.
+Acceptance logs include the message length, not the report text or contact.
+
 ## Local Development
 
 ```bash

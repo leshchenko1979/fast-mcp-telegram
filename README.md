@@ -1,6 +1,6 @@
 <img alt="Hero image" src="https://github.com/user-attachments/assets/635236f6-b776-41c7-b6e5-0dd14638ecc1" />
 
-**Telegram MCP Server** — Model Context Protocol (MCP) gateway for Telegram. 8 context-efficient tools, multi-tenant, MTProto bridge.
+**Telegram MCP Server** — Model Context Protocol (MCP) gateway for Telegram. 9 context-efficient tools, multi-tenant, MTProto bridge.
 
 ## Try the Demo
 
@@ -38,7 +38,7 @@ This server sits between your AI agent and Telegram's API:
 Your agent → MCP/HTTP → this server → MTProto → Telegram
 ```
 
-**What it does:** Authenticates you with Telegram (QR or phone/bot token), exposes 8 AI-friendly tools instead of 80+ micro-APIs, and bridges raw MTProto for power users. Multi-tenant — one server, many users, isolated sessions.
+**What it does:** Authenticates you with Telegram (QR or phone/bot token), exposes 9 AI-friendly tools instead of 80+ micro-APIs, and bridges raw MTProto for power users. Multi-tenant — one server, many users, isolated sessions.
 
 ## Features
 
@@ -47,7 +47,7 @@ Your agent → MCP/HTTP → this server → MTProto → Telegram
 | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | :building_construction: **[Dual Transport](docs/Installation.md#overview)**                         | Stdio for local MCP clients, HTTP for remote deploys (`http-auth` production, optional `http-no-auth` for dev) |
 | :closed_lock_with_key: **[Multi-User Authentication](docs/Installation.md#remote-setup-http-auth)** | Shared `http-auth` server: one Bearer token per user, one Telegram account per MCP connection. **QR login** for instant auth — no phone/OTP/2FA. |
-| :dart: **[AI-Optimized](docs/Tools-Reference.md#overview)**                                         | 8 consolidated tools vs 80+ micro-tools — context-efficient design, LLM-friendly API, MCP ToolAnnotations     |
+| :dart: **[AI-Optimized](docs/Tools-Reference.md#overview)**                                         | 9 consolidated tools vs 80+ micro-tools — context-efficient design, LLM-friendly API, MCP ToolAnnotations     |
 | :globe_with_meridians: **[HTTP-MTProto Bridge](docs/MTProto-Bridge.md#key-benefits)**               | Direct curl access to any Telegram API method with entity resolution and safety guardrails                     |
 | :shield: **[Session ACL](docs/Installation.md#session-acl-http-auth)** | Opt-in per-principal limits on `http-auth` (`ACL_ENABLED`) — chat lanes, `read_only`, `blocked_peers`, `allow_mtproto`, `ACL_DENY_UNLISTED_PRINCIPALS`; see [SECURITY.md](SECURITY.md#opt-in-session-acl-http-auth) |
 | :tv: **[QR & Web Setup](docs/Installation.md#web-setup-interface)**                              | Scan QR from Telegram mobile for instant auth (no phone/OTP/2FA) or use phone/code/2FA fallback — live at `/setup` |
@@ -142,6 +142,7 @@ Deploy your own MCP server on a VDS — see [Installation Guide](docs/Installati
 | `get_chat_info` | Get detailed profile info | Member counts, bio/about, online status, forum topics, common groups, enriched data |
 | `send_message_to_phone` | Message phone numbers | Auto-contact management, optional cleanup, file support (URLs/data URIs), `parse_mode=rich` |
 | `invoke_mtproto` | Direct Telegram API (power user) | Raw MTProto methods, entity resolution, PII/credential fields dropped by default (`include_sensitive=true` for raw) — see [MTProto Bridge](docs/MTProto-Bridge.md) |
+| [`send_feedback`](docs/Tools-Reference.md#send_feedback) | Report a bug or missing capability to the maintainer | Agent-authored report; delivers immediately or saves a local JSON file |
 
 See [Tools Reference](docs/Tools-Reference.md) for detailed documentation with examples.
 

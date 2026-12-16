@@ -68,3 +68,17 @@ def make_auth_event(**overrides) -> dict:
     }
     event.update(overrides)
     return event
+
+
+def make_feedback_payload(**overrides) -> dict:
+    """Build a valid feedback payload (heartbeat envelope + message/contact).
+
+    Mirrors what the MCP ``send_feedback`` tool POSTs: the output of
+    ``src.telemetry.gather_payload()`` plus ``message`` and an optional
+    ``contact``.  Tests can override any field via keyword args.
+    """
+    payload = make_nested_payload(
+        message="get_messages ignored reply_to_id on a forum topic",
+    )
+    payload.update(overrides)
+    return payload
