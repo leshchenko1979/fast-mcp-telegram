@@ -21,7 +21,15 @@ from app.payload_validation import (
 )
 
 # Free-text feedback bounds (ADR 0013).  The client enforces the same caps
-# before sending; the collector rejects anything outside them.
+# and the same floor before sending; the collector rejects anything outside
+# them.  The floor is mirrored client-side (src/tools/feedback.py) on purpose:
+# the collector must not be the first thing that rejects a hollow report.
+MIN_FEEDBACK_MESSAGE_CHARS = 20
+"""Floor on a usable report — a bare token like "agentavow" carries no report.
+
+A report has to say what was tried, what happened and what was expected;
+anything shorter cannot be acted on, so it is rejected rather than stored.
+"""
 MAX_FEEDBACK_MESSAGE_CHARS = 4000
 MAX_FEEDBACK_CONTACT_CHARS = 200
 
@@ -205,8 +213,12 @@ def _validate_feedback(payload: FeedbackPayload, errors: list[str]) -> None:
     message = payload.message
     if not isinstance(message, str):
         errors.append("message must be a string")
-    elif not message.strip():
-        errors.append("message must not be empty")
+    elif len(message.strip()) < MIN_FEEDBACK_MESSAGE_CHARS:
+        errors.append(
+            f"message is too short ({len(message.strip())} chars, minimum "
+            f"{MIN_FEEDBACK_MESSAGE_CHARS}) — a report needs what was tried, "
+            "what happened, and what was expected"
+        )
     elif len(message) > MAX_FEEDBACK_MESSAGE_CHARS:
         errors.append(
             f"message exceeds {MAX_FEEDBACK_MESSAGE_CHARS} chars ({len(message)})"

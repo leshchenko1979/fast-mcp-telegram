@@ -38,6 +38,14 @@ MAX_FEEDBACK_MESSAGE_CHARS = 4000
 MAX_FEEDBACK_CONTACT_CHARS = 200
 """Maximum length of the optional contact handle."""
 
+MIN_FEEDBACK_MESSAGE_CHARS = 20
+"""Minimum length of a usable report — shorter strings carry no information.
+
+A bare token such as ``agentavow`` is not a report: it names neither what was
+tried nor what happened, so the maintainer cannot act on it.  The floor is
+mirrored in the collector (``collector/app/models.py``).
+"""
+
 FEEDBACK_TIMEOUT_SECONDS = 10.0
 """Socket timeout for the feedback POST."""
 
@@ -122,13 +130,16 @@ def _validate(message: Any, contact: Any) -> tuple[str, str | None, dict | None]
     if not isinstance(message, str):
         return "", None, _validation_error("message must be a string")
     trimmed = message.strip()
-    if not trimmed:
+    if len(trimmed) < MIN_FEEDBACK_MESSAGE_CHARS:
         return (
             "",
             None,
             _validation_error(
-                "message must not be empty — write a self-contained report "
-                "(what was tried, what happened, what was expected)."
+                f"message is too short ({len(trimmed)} chars, minimum "
+                f"{MIN_FEEDBACK_MESSAGE_CHARS}). Write a self-contained report: "
+                "what you tried, what happened, what you expected, and the exact "
+                "call + error text.",
+                message_length=len(trimmed),
             ),
         )
     if len(trimmed) > MAX_FEEDBACK_MESSAGE_CHARS:

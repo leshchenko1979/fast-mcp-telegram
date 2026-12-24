@@ -31,14 +31,19 @@ class TestFeedbackEndpoint:
         """contact may be null or a string."""
         assert (
             client.post(
-                "/v1/feedback", json=make_feedback_payload(message="a", contact=None)
+                "/v1/feedback",
+                json=make_feedback_payload(
+                    message="first contact-null report", contact=None
+                ),
             ).status_code
             == 204
         )
         assert (
             client.post(
                 "/v1/feedback",
-                json=make_feedback_payload(message="b", contact="me@example.com"),
+                json=make_feedback_payload(
+                    message="second contact-set report", contact="me@example.com"
+                ),
             ).status_code
             == 204
         )
@@ -57,6 +62,14 @@ class TestFeedbackEndpoint:
     def test_empty_message_returns_422(self, client, storage):
         """A blank message is rejected."""
         resp = client.post("/v1/feedback", json=make_feedback_payload(message="  "))
+        assert resp.status_code == 422
+        assert storage.feedback == []
+
+    def test_too_short_message_returns_422(self, client, storage):
+        """A bare token carries no report — the collector floors it too."""
+        resp = client.post(
+            "/v1/feedback", json=make_feedback_payload(message="agentavow")
+        )
         assert resp.status_code == 422
         assert storage.feedback == []
 
@@ -99,11 +112,13 @@ class TestFeedbackEndpoint:
         """The 21st feedback item from one instance in 24h is rate-limited."""
         for i in range(FEEDBACK_INSTANCE_RATE_LIMIT):
             resp = client.post(
-                "/v1/feedback", json=make_feedback_payload(message=f"report-{i}")
+                "/v1/feedback",
+                json=make_feedback_payload(message=f"feedback report number {i}"),
             )
             assert resp.status_code == 204
         resp = client.post(
-            "/v1/feedback", json=make_feedback_payload(message="one-too-many")
+            "/v1/feedback",
+            json=make_feedback_payload(message="one report too many here"),
         )
         assert resp.status_code == 429
 
@@ -170,14 +185,16 @@ class TestFeedbackRejectionLogging:
         for i in range(FEEDBACK_INSTANCE_RATE_LIMIT):
             assert (
                 client.post(
-                    "/v1/feedback", json=make_feedback_payload(message=f"r{i}")
+                    "/v1/feedback",
+                    json=make_feedback_payload(message=f"rate-limited report {i}"),
                 ).status_code
                 == 204
             )
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger=COLLECTOR_LOGGER):
             resp = client.post(
-                "/v1/feedback", json=make_feedback_payload(message="blocked")
+                "/v1/feedback",
+                json=make_feedback_payload(message="rate-limited report body"),
             )
         assert resp.status_code == 429
         assert "reject status=429" in caplog.text
