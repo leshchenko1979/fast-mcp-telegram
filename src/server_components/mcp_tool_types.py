@@ -380,8 +380,9 @@ FeedbackMessage = Annotated[
     str,
     Field(
         description=(
-            "Self-contained report (max 4000 chars): what was tried, what "
+            "Self-contained report (20-4000 chars): what was tried, what "
             "happened, what was expected, and the exact call + error text with sensitive data removed. "
+            "Shorter strings are rejected — a report must be actionable. "
             "Never include credentials, tokens, phone numbers, or message contents."
         )
     ),

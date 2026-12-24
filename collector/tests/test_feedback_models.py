@@ -6,9 +6,14 @@ import pytest
 from app.models import (
     MAX_FEEDBACK_CONTACT_CHARS,
     MAX_FEEDBACK_MESSAGE_CHARS,
+    MIN_FEEDBACK_MESSAGE_CHARS,
     FeedbackPayload,
     ValidationError,
 )
+
+# A report body comfortably above the floor — fixtures must never be
+# shortened to fit the bound; the bound exists so token-like strings fail.
+REPORT_BODY = "get_messages ignored reply_to_id on a forum topic"
 
 
 class TestFeedbackPayload:
@@ -43,6 +48,32 @@ class TestFeedbackPayload:
     def test_message_empty_fails(self, valid_feedback_data):
         """An empty (whitespace-only) message is rejected."""
         valid_feedback_data["message"] = "   "
+        with pytest.raises(ValidationError):
+            FeedbackPayload.from_dict(valid_feedback_data)
+
+    def test_message_too_short_fails(self, valid_feedback_data):
+        """A bare token carries no report and is rejected (the 9-char case)."""
+        valid_feedback_data["message"] = "agentavow"
+        with pytest.raises(ValidationError) as excinfo:
+            FeedbackPayload.from_dict(valid_feedback_data)
+        assert "too short" in str(excinfo.value)
+        assert f"minimum {MIN_FEEDBACK_MESSAGE_CHARS}" in str(excinfo.value)
+
+    def test_message_one_below_floor_fails(self, valid_feedback_data):
+        """MIN-1 chars is rejected — the floor is exact."""
+        valid_feedback_data["message"] = "x" * (MIN_FEEDBACK_MESSAGE_CHARS - 1)
+        with pytest.raises(ValidationError):
+            FeedbackPayload.from_dict(valid_feedback_data)
+
+    def test_message_at_floor_accepted(self, valid_feedback_data):
+        """Exactly MIN_FEEDBACK_MESSAGE_CHARS is accepted (boundary)."""
+        valid_feedback_data["message"] = "x" * MIN_FEEDBACK_MESSAGE_CHARS
+        payload = FeedbackPayload.from_dict(valid_feedback_data)
+        assert len(payload.message) == MIN_FEEDBACK_MESSAGE_CHARS
+
+    def test_message_whitespace_padded_to_floor_is_rejected(self, valid_feedback_data):
+        """The floor is applied after stripping, like the cap."""
+        valid_feedback_data["message"] = "  agentavow  " + " " * 40
         with pytest.raises(ValidationError):
             FeedbackPayload.from_dict(valid_feedback_data)
 

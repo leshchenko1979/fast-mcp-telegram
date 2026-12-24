@@ -762,7 +762,7 @@ wheels = [
 
 [[package]]
 name = "fast-mcp-telegram"
-version = "0.46.2"
+version = "0.47.1"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp-slim", extra = ["server"] },

@@ -14,8 +14,48 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
-# Repo root (`src/config` -> three parents) so .env loads when cwd is wrong (e.g. MCP stdio).
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+def _resolve_project_root() -> Path | None:
+    """Return the repo root, or ``None`` when this install has no repo.
+
+    ``Path(__file__).resolve().parents[2]`` is the repo checkout's root for a
+    ``src/config/server_config.py`` layout, but in a wheel / uvx install the
+    same expression resolves inside ``site-packages``.  That directory LOOKS
+    like a project root while being one users must never edit — and a bogus
+    root is worse than no root, because the credential error message then
+    sends them to write ``.env`` inside site-packages.  Requiring
+    ``pyproject.toml`` at the candidate is the honest test: it is present in
+    a checkout and absent from an installed package.
+    """
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "pyproject.toml").is_file():
+        return candidate
+    return None
+
+
+# Repo root (`src/config` -> two parents) ONLY when pyproject.toml is there;
+# None for an installed package.  Used to locate the repo `.env` when cwd is
+# wrong (e.g. MCP stdio, which often runs with cwd=$HOME).
+PROJECT_ROOT: Path | None = _resolve_project_root()
+
+
+def env_files_searched() -> tuple[str, ...]:
+    """Return the ``.env`` paths the loader tries, in order.
+
+    A repo checkout contributes ``<root>/.env`` and ``<root>/.env.local``
+    first; an installed package has no repo root, so those two are simply not
+    offered (rather than offered with a site-packages path that does not
+    belong to the user).  The cwd-relative entries are always last so local
+    overrides still win.
+    """
+    files: list[str] = []
+    if PROJECT_ROOT is not None:
+        files.append(str(PROJECT_ROOT / ".env"))
+        files.append(str(PROJECT_ROOT / ".env.local"))
+    files.append(".env")
+    files.append(".env.local")
+    return tuple(files)
+
 
 # DOMAIN values treated as unset: no public origin for MCP URLs or attachment links.
 _DOMAIN_PLACEHOLDER_VALUES: frozenset[str] = frozenset(
@@ -71,14 +111,12 @@ class ServerConfig(BaseSettings):
 
     model_config = SettingsConfigDict(
         # Load order: .env first, then .env.local overrides (same keys win from .env.local).
-        # Repo-root files first (MCP stdio often has cwd=$HOME), then cwd `.env` / `.env.local` so
-        # local overrides still win (e.g. tests that chdir into tmp_path).
-        env_file=(
-            str(PROJECT_ROOT / ".env"),
-            str(PROJECT_ROOT / ".env.local"),
-            ".env",
-            ".env.local",
-        ),
+        # Repo-root files first, but ONLY when a real repo root exists (see
+        # `_resolve_project_root` — a site-packages path is never offered).
+        # The relative entries resolve against the process cwd (MCP stdio often
+        # has cwd=$HOME), so a local `.env` / `.env.local` still wins (e.g.
+        # tests that chdir into tmp_path).
+        env_file=env_files_searched(),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

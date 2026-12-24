@@ -16,7 +16,12 @@ from telethon import errors as tg_errors
 from telethon.tl import functions
 
 from ..config.logging import format_diagnostic_info
-from ..config.server_config import PROJECT_ROOT, ServerMode, cfg
+from ..config.server_config import (
+    PROJECT_ROOT,
+    ServerMode,
+    cfg,
+    env_files_searched,
+)
 from ..server_components.session_token_validation import (
     InvalidSessionTokenError,
     validated_session_file_path,
@@ -365,17 +370,38 @@ async def _connect_client_and_verify_or_cleanup(
         raise
 
 
+def _missing_credential_message(name: str) -> str:
+    """Error text for a missing Telegram API credential.
+
+    Names the ``.env`` paths the loader actually searches, so the user is
+    never sent to a directory that only LOOKS like a project root — in a
+    wheel / uvx install the old message pointed at ``site-packages``, which
+    users must never edit.  When there is no repo root at all we say so
+    outright: an installed package has no repo ``.env`` to edit.
+    """
+    searched = ", ".join(env_files_searched())
+    where = (
+        f"Telegram {name} is missing or empty. Set {name} in one of: {searched}"
+        if PROJECT_ROOT is not None
+        else (
+            f"Telegram {name} is missing or empty, and no project root was "
+            f"found (this looks like an installed package, so there is no "
+            f"repo .env). Set {name} in one of: {searched}"
+        )
+    )
+    return (
+        f"{where} — relative paths resolve against the server process cwd, "
+        f"which was {Path.cwd()}. Then restart the MCP server."
+    )
+
+
 async def _build_telegram_client_for_token(
     session_path: Path, token: str
 ) -> TelegramClient:
     _cfg = cfg()
     raw_api = (_cfg.api_id or "").strip()
     if not raw_api:
-        raise ValueError(
-            "Telegram API_ID is missing or empty. Set API_ID in .env at the project root "
-            f"({PROJECT_ROOT}) and restart the MCP server "
-            f"(process cwd was {Path.cwd()})."
-        )
+        raise ValueError(_missing_credential_message("API_ID"))
     try:
         api_id_int = int(raw_api)
     except ValueError as e:
@@ -384,11 +410,7 @@ async def _build_telegram_client_for_token(
         ) from e
     raw_hash = (_cfg.api_hash or "").strip()
     if not raw_hash:
-        raise ValueError(
-            "Telegram API_HASH is missing or empty. Set API_HASH in .env at the project root "
-            f"({PROJECT_ROOT}) and restart the MCP server "
-            f"(process cwd was {Path.cwd()})."
-        )
+        raise ValueError(_missing_credential_message("API_HASH"))
     client_kwargs = {
         "session": session_path,
         "api_id": api_id_int,

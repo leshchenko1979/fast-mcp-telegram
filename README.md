@@ -142,7 +142,7 @@ Deploy your own MCP server on a VDS — see [Installation Guide](docs/Installati
 | `get_chat_info` | Get detailed profile info | Member counts, bio/about, online status, forum topics, common groups, enriched data |
 | `send_message_to_phone` | Message phone numbers | Auto-contact management, optional cleanup, file support (URLs/data URIs), `parse_mode=rich` |
 | `invoke_mtproto` | Direct Telegram API (power user) | Raw MTProto methods, entity resolution, PII/credential fields dropped by default (`include_sensitive=true` for raw) — see [MTProto Bridge](docs/MTProto-Bridge.md) |
-| [`report_issue`](docs/Tools-Reference.md#report_issue) | Report a bug or missing capability to the maintainer | Agent-authored report; delivers immediately or saves a local JSON file |
+| [`report_issue`](docs/Tools-Reference.md#report_issue) | Report a bug or missing capability to the maintainer | Agent-authored report (message 20–4000 chars); delivers immediately or saves a local JSON file |
 
 See [Tools Reference](docs/Tools-Reference.md) for detailed documentation with examples.
 

@@ -922,7 +922,9 @@ Write a self-contained report: what you tried, what happened, what you expected,
 and the exact tool call and error text with sensitive data removed. **Never
 include credentials, tokens, phone numbers, or Telegram message contents.**
 
-- `message` (required): non-empty report, at most 4000 characters after trimming.
+- `message` (required): report between 20 and 4000 characters after trimming.
+  Shorter strings are rejected — a report has to say what was tried, what
+  happened, and what was expected.
 - `contact` (optional): reply handle or email, sent verbatim if provided; at most
   200 characters. Omit it if you don't want a reply.
 
