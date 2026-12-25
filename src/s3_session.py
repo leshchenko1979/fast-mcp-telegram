@@ -247,6 +247,18 @@ async def delete(token: str) -> None:
         raise
 
 
+async def exists(token: str) -> bool:
+    """Return True if a session object for *token* is stored in S3."""
+    client = await _get_client()
+    try:
+        await client.head_object(Bucket=_manager._bucket, Key=_s3_key(token))
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise
+    return True
+
+
 async def health_check() -> None:
     """Verify S3 connectivity, credentials, and read+write access. Raises on failure."""
     client = await _get_client()

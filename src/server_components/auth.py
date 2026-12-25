@@ -137,7 +137,7 @@ def require_auth(func: Callable) -> Callable:
 
         # Check session file exists
         session_path = session_file_path(config.session_directory, validated)
-        if not session_path.exists():
+        if not await _session_is_stored(config, validated, session_path):
             logger.info(
                 "Token %s... has no session file — returning auth guidance",
                 validated[:8],
@@ -152,6 +152,26 @@ def require_auth(func: Callable) -> Callable:
         return await func(*args, **kwargs)
 
     return wrapper
+
+
+async def _session_is_stored(config: Any, token: str, session_path: Any) -> bool:
+    """True if the session for *token* exists locally or, in S3 mode, in the bucket.
+
+    In S3 mode an idle or LRU-evicted session is uploaded and its local file
+    removed, so a local-only check would refuse a session that is merely
+    disconnected. The connection layer downloads it again on first use.
+    """
+    if session_path.exists():
+        return True
+    if getattr(config, "s3_session_storage", False) is True:
+        from src import s3_session
+
+        try:
+            return await s3_session.exists(token)
+        except Exception:
+            logger.warning("S3 lookup failed for token %s...", token[:8])
+            return False
+    return False
 
 
 def _extract_bearer_token_from_headers(headers: dict[str, str]) -> str | None:
