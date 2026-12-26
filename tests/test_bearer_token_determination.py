@@ -24,7 +24,7 @@ from src.config.server_config import ServerConfig, ServerMode, set_config
 from src.server_components.auth import (
     extract_bearer_token,
     extract_bearer_token_from_request,
-    with_auth_context,
+    require_auth,
 )
 from src.server_components.session_token_validation import (
     InvalidSessionTokenError,
@@ -120,20 +120,20 @@ class TestBearerTokenExtraction:
             assert token is None
 
 
-class TestWithAuthContextDecorator:
-    """Test the with_auth_context decorator behavior."""
+class TestRequireAuthDecorator:
+    """Test the require_auth decorator behavior."""
 
-    def test_with_auth_context_disable_auth_true(
+    def test_require_auth_disable_auth_true(
         self, http_no_auth_config, async_success_func
     ):
         """Test decorator behavior when DISABLE_AUTH is True."""
 
-        decorated_func = with_auth_context(async_success_func)
+        decorated_func = require_auth(async_success_func)
         result = asyncio.run(decorated_func())
 
         assert result == "success"
 
-    def test_with_auth_context_http_mode_valid_token(
+    def test_require_auth_http_mode_valid_token(
         self, http_auth_config, async_success_func
     ):
         """Test decorator with valid token in HTTP mode."""
@@ -144,52 +144,55 @@ class TestWithAuthContextDecorator:
                 return_value=make_access_token("valid_token"),
             ),
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(async_success_func)
             result = asyncio.run(decorated_func())
             assert result == "success"
 
-    def test_with_auth_context_http_mode_missing_or_invalid_token(
+    def test_require_auth_http_mode_missing_or_invalid_token(
         self, http_auth_config, async_success_func
     ):
-        """Test decorator with missing or invalid token in HTTP mode raises correct error."""
+        """Test decorator with missing token in HTTP mode returns auth guidance."""
 
         with patch(
             "fastmcp.server.dependencies.get_access_token",
             return_value=None,
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(async_success_func)
 
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
+            result = asyncio.run(decorated_func())
 
-            assert "Missing Bearer token" in str(exc_info.value)
+            assert result["isError"] is True
+            assert "Authentication Required" in result["content"][0]["text"]
 
-    def test_with_auth_context_stdio_mode_no_token(
-        self, stdio_config, async_success_func
-    ):
-        """Test decorator with no token in stdio mode (fallback behavior)."""
+    def test_require_auth_stdio_mode_no_token(self, stdio_config, async_success_func):
+        """Test decorator with no token in stdio mode (auth disabled short-circuit)."""
 
         with patch(
             "src.server_components.auth.extract_bearer_token", return_value=None
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(async_success_func)
             result = asyncio.run(decorated_func())
             assert result == "success"
 
-    def test_with_auth_context_stdio_mode_with_token(
+    def test_require_auth_stdio_mode_ignores_access_token(
         self, stdio_config, async_success_func
     ):
-        """Test decorator with token in stdio mode (disable_auth short-circuits)."""
+        """In stdio mode the decorator clears the token and ignores FastMCP's one."""
 
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=None,
+        with (
+            patch(
+                "fastmcp.server.dependencies.get_access_token",
+                return_value=make_access_token("ignored_token"),
+            ),
+            patch("src.server_components.auth.set_request_token") as mock_set_token,
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(async_success_func)
             result = asyncio.run(decorated_func())
-            assert result == "success"
 
-    def test_with_auth_context_async_function(self, http_auth_config):
+        assert result == "success"
+        mock_set_token.assert_called_once_with(None)
+
+    def test_require_auth_async_function(self, http_auth_config):
         """Test decorator with async function."""
 
         async def async_mock_func():
@@ -202,7 +205,7 @@ class TestWithAuthContextDecorator:
                 return_value=make_access_token("test_token"),
             ),
         ):
-            decorated_func = with_auth_context(async_mock_func)
+            decorated_func = require_auth(async_mock_func)
             result = asyncio.run(decorated_func())
             assert result == "async_success"
 
@@ -333,28 +336,17 @@ class TestTransportModeDetection:
     def test_http_transport_authentication_required(
         self, http_auth_config, async_success_func
     ):
-        """Test that HTTP transport requires authentication when DISABLE_AUTH is False."""
+        """Test that HTTP transport demands authentication when DISABLE_AUTH is False."""
         with patch(
             "fastmcp.server.dependencies.get_access_token",
             return_value=None,
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(async_success_func)
 
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
-
-            assert "HTTP requests require authentication" in str(exc_info.value)
-
-    def test_stdio_transport_authentication_optional(
-        self, stdio_config, async_success_func
-    ):
-        """Test that stdio transport allows fallback when no token provided."""
-        with patch(
-            "src.server_components.auth.extract_bearer_token", return_value=None
-        ):
-            decorated_func = with_auth_context(async_success_func)
             result = asyncio.run(decorated_func())
-            assert result == "success"
+
+            assert result["isError"] is True
+            assert "Authentication Required" in result["content"][0]["text"]
 
     def test_transport_mode_from_environment(self, http_auth_config):
         """Test that transport is correctly determined from server mode."""
@@ -380,110 +372,86 @@ class TestTransportModeDetection:
 class TestBearerTokenIntegration:
     """Test the full integration of bearer token extraction in real HTTP scenarios.
 
-    NOTE: These tests mock the @with_auth_context decorator directly and don't test
+    NOTE: These tests exercise the @require_auth decorator directly and don't test
     the actual FastMCP integration. For tests that verify the real decorator order
     issue and FastMCP integration, see test_fastmcp_decorator_integration.py
     """
 
-    def test_with_auth_context_real_http_headers(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that @with_auth_context properly extracts tokens from real HTTP headers."""
+    def test_require_auth_real_http_headers(self, http_auth_config):
+        """@require_auth extracts the token from real HTTP headers."""
 
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=make_access_token(VALID_TEST_BEARER_TOKEN),
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            result = asyncio.run(decorated_func())
-            assert result == "success"
+        async def tool():
+            return _current_token.get()
 
-    def test_with_auth_context_malformed_bearer_token(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that malformed Bearer tokens are properly rejected."""
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=None,
-        ):
-            decorated_func = with_auth_context(async_success_func)
-
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
-
-            assert "Missing Bearer token" in str(exc_info.value)
-
-    def test_with_auth_context_case_sensitive_bearer(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that Bearer token is case-sensitive (auth middleware rejects wrong case)."""
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=None,
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
-            assert "Missing Bearer token" in str(exc_info.value)
-
-    def test_with_auth_context_empty_token_after_bearer(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that empty token after 'Bearer ' is rejected."""
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=None,
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
-            assert "Missing Bearer token" in str(exc_info.value)
-
-    def test_with_auth_context_whitespace_only_token(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that whitespace-only tokens are rejected."""
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=None,
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
-            assert "Missing Bearer token" in str(exc_info.value)
-
-    def test_with_auth_context_token_with_whitespace_trimmed(
-        self, http_auth_config, async_success_func
-    ):
-        """Test that valid tokens with surrounding whitespace are properly trimmed."""
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=make_access_token(VALID_TEST_BEARER_TOKEN),
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            result = asyncio.run(decorated_func())
-            assert result == "success"
-
-    def test_with_auth_context_fallback_to_default_session_detection(
-        self, http_auth_config, async_success_func
-    ):
-        """Test to detect if system incorrectly falls back to default session when token is provided."""
         with (
             patch(
-                "fastmcp.server.dependencies.get_access_token",
-                return_value=make_access_token("ValidToken123456789"),
+                "fastmcp.server.dependencies.get_http_headers",
+                return_value={"authorization": f"Bearer {VALID_TEST_BEARER_TOKEN}"},
             ),
-            patch("src.server_components.auth.set_request_token") as mock_set_token,
+            patch(
+                "src.server_components.auth._session_is_stored",
+                return_value=True,
+            ),
         ):
-            decorated_func = with_auth_context(async_success_func)
+            decorated_func = require_auth(tool)
             result = asyncio.run(decorated_func())
-            mock_set_token.assert_called_with("ValidToken123456789")
-            assert result == "success"
 
-    def test_with_auth_context_no_fallback_when_token_present(
+        assert result == VALID_TEST_BEARER_TOKEN
+
+    def test_require_auth_malformed_authorization_header_is_guidance(
         self, http_auth_config, async_success_func
     ):
-        """Test that system does NOT fall back to default session when valid token is present."""
+        """Unusable Authorization headers yield auth guidance, not a crash."""
+        headers_to_reject = [
+            {"authorization": f"Basic {VALID_TEST_BEARER_TOKEN}"},  # wrong scheme
+            {"authorization": f"bearer {VALID_TEST_BEARER_TOKEN}"},  # wrong case
+            {"authorization": "Bearer "},  # empty token after 'Bearer '
+            {"authorization": "Bearer    "},  # whitespace-only token
+            {},  # header absent
+        ]
+
+        for headers in headers_to_reject:
+            with (
+                patch(
+                    "fastmcp.server.dependencies.get_http_headers",
+                    return_value=headers,
+                ),
+                patch(
+                    "fastmcp.server.dependencies.get_access_token",
+                    return_value=None,
+                ),
+            ):
+                decorated_func = require_auth(async_success_func)
+                result = asyncio.run(decorated_func())
+
+            assert result["isError"] is True, f"expected guidance for {headers}"
+            assert "Authentication Required" in result["content"][0]["text"]
+
+    def test_require_auth_token_with_whitespace_trimmed(self, http_auth_config):
+        """A valid token padded with whitespace is trimmed before use."""
+
+        async def tool():
+            return _current_token.get()
+
+        with (
+            patch(
+                "fastmcp.server.dependencies.get_http_headers",
+                return_value={"authorization": f"Bearer   {VALID_TEST_BEARER_TOKEN}\t"},
+            ),
+            patch(
+                "src.server_components.auth._session_is_stored",
+                return_value=True,
+            ),
+        ):
+            decorated_func = require_auth(tool)
+            result = asyncio.run(decorated_func())
+
+        assert result == VALID_TEST_BEARER_TOKEN
+
+    def test_require_auth_no_fallback_when_token_present(
+        self, http_auth_config, async_success_func
+    ):
+        """The decorator never substitutes the default session for the caller's token."""
         test_cases = [
             "SimpleToken123",
             "TokenWithSpecialChars!@#$%",
@@ -499,41 +467,27 @@ class TestBearerTokenIntegration:
                 ),
                 patch("src.server_components.auth.set_request_token") as mock_set_token,
             ):
-                decorated_func = with_auth_context(async_success_func)
+                decorated_func = require_auth(async_success_func)
                 result = asyncio.run(decorated_func())
                 mock_set_token.assert_called_with(expected_token)
                 assert result == "success", f"Failed for token: {expected_token}"
-
-    def test_with_auth_context_debug_token_extraction_flow(
-        self, http_auth_config, async_success_func
-    ):
-        """Test the complete token extraction flow to debug fallback issues."""
-        test_token = "DebugToken123456789"
-        with patch(
-            "fastmcp.server.dependencies.get_access_token",
-            return_value=make_access_token(test_token),
-        ):
-            decorated_func = with_auth_context(async_success_func)
-            result = asyncio.run(decorated_func())
-            assert result == "success"
 
 
 class TestErrorHandling:
     """Test error handling in authentication scenarios."""
 
     def test_missing_token_error_message(self, http_auth_config, async_success_func):
-        """Test error message when get_access_token returns None (invalid/missing token)."""
+        """The guidance tells the caller which header to send."""
         with patch(
             "fastmcp.server.dependencies.get_access_token",
             return_value=None,
         ):
-            decorated_func = with_auth_context(async_success_func)
-            with pytest.raises(Exception) as exc_info:
-                asyncio.run(decorated_func())
+            decorated_func = require_auth(async_success_func)
+            result = asyncio.run(decorated_func())
 
-            error_msg = str(exc_info.value)
-            assert "Missing Bearer token" in error_msg
-            assert "Authorization: Bearer <your-token>" in error_msg
+            assert result["isError"] is True
+            guidance = result["content"][0]["text"]
+            assert "Authorization: Bearer <your-token>" in guidance
 
     def test_extract_bearer_token_reserved_names_rejected(self, http_auth_config):
         """Test that reserved session names are rejected as bearer tokens."""

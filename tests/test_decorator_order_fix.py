@@ -2,18 +2,18 @@
 Test that verifies the decorator order fix for the original issue.
 
 This test specifically addresses the user's reported issue:
-"upon passing a token to the server, it was not properly extracted in @with_auth_context
-and the system fell back to the default session"
+"upon passing a token to the server, it was not properly extracted by the auth
+ decorator and the system fell back to the default session"
 
 The fix was to change the decorator order from:
-@with_auth_context
+@require_auth
 @with_error_handling("find_chats")
 @mcp.tool()
 
 To:
 @mcp.tool()
 @with_error_handling("find_chats")
-@with_auth_context  # Now innermost - gets executed by FastMCP
+@require_auth  # Now innermost - gets executed by FastMCP
 """
 
 from unittest.mock import patch
@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from src.client.connection import _current_token
-from src.server_components.auth import with_auth_context
+from src.server_components.auth import require_auth
 from tests.conftest import make_access_token
 
 
@@ -29,16 +29,16 @@ class TestDecoratorOrderFix:
     """Test that the decorator order fix resolves the original issue."""
 
     @pytest.mark.asyncio
-    async def test_with_auth_context_executes_with_valid_token(self, http_auth_config):
-        """Test that @with_auth_context executes and sets token when valid token is provided."""
+    async def test_require_auth_executes_with_valid_token(self, http_auth_config):
+        """Test that @require_auth executes and sets token when valid token is provided."""
 
         test_token = "ValidTestToken123"
         with patch(
             "fastmcp.server.dependencies.get_access_token",
             return_value=make_access_token(test_token),
         ):
-            # Create a test function with @with_auth_context decorator
-            @with_auth_context
+            # Create a test function with @require_auth decorator
+            @require_auth
             async def test_function():
                 # Check if token was set in context
                 current_token = _current_token.get()
@@ -74,7 +74,7 @@ class TestDecoratorOrderFix:
             return_value=make_access_token(test_token),
         ):
 
-            @with_auth_context
+            @require_auth
             async def test_function():
                 token = _current_token.get()
                 return {
@@ -93,29 +93,29 @@ class TestDecoratorOrderFix:
             )
 
     @pytest.mark.asyncio
-    async def test_http_mode_requires_authentication(self, http_auth_config):
-        """Test that HTTP mode requires authentication when no token is provided."""
+    async def test_require_auth_http_mode_returns_guidance(self, http_auth_config):
+        """Test that HTTP mode returns auth guidance when no token is provided."""
 
         with patch(
             "fastmcp.server.dependencies.get_access_token",
             return_value=None,
         ):
 
-            @with_auth_context
+            @require_auth
             async def test_function():
                 return "should_not_reach_here"
 
-            # Should raise exception for missing token
-            with pytest.raises(Exception) as exc_info:
-                await test_function()
+            # Missing token is reported as a structured result, not an exception
+            result = await test_function()
 
-            assert "Missing Bearer token" in str(exc_info.value)
+            assert result["isError"] is True
+            assert "Authentication Required" in result["content"][0]["text"]
 
     @pytest.mark.asyncio
     async def test_stdio_mode_allows_fallback(self, stdio_config):
         """Test that stdio mode allows fallback to default session when no token is provided."""
 
-        @with_auth_context
+        @require_auth
         async def test_function():
             token = _current_token.get()
             return {"token": token, "fell_back": token is None}
@@ -133,8 +133,8 @@ class TestDecoratorOrderFix:
         """Test that reproduces the original issue and verifies the fix."""
 
         # This test simulates the exact scenario from the user's report:
-        # "upon passing a token to the server, it was not properly extracted in @with_auth_context
-        # and the system fell back to the default session"
+        # "upon passing a token to the server, it was not properly extracted by
+        # the auth decorator and the system fell back to the default session"
 
         user_token = "UserProvidedToken123"
         with patch(
@@ -142,7 +142,7 @@ class TestDecoratorOrderFix:
             return_value=make_access_token(user_token),
         ):
             # Create a function that simulates what the tool would do
-            @with_auth_context
+            @require_auth
             async def simulate_tool_function():
                 # This simulates what happens inside a tool function
                 current_token = _current_token.get()
