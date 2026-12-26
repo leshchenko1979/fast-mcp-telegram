@@ -268,7 +268,7 @@ def with_auth_context(func: Callable) -> Callable:
             raise AuthenticationError(error_msg) from None
 
         session_path = session_file_path(config.session_directory, validated)
-        if not session_path.exists():
+        if not await _session_is_stored(config, validated, session_path):
             error_msg = f"Token {validated[:8]}... has no session file."
             logger.warning(error_msg)
             raise AuthenticationError(error_msg)

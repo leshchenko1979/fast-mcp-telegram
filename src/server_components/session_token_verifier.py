@@ -69,8 +69,13 @@ class SessionFileTokenVerifier(TokenVerifier):
         except InvalidSessionTokenError:
             return None
 
+        # In S3 mode an idle or LRU-evicted session has no local file but is
+        # still a valid session — check the bucket before rejecting.
         if not session_path.is_file():
-            return None
+            from src.server_components.auth import _session_is_stored
+
+            if not await _session_is_stored(self._config, validated, session_path):
+                return None
 
         return AccessToken(
             token=validated,
