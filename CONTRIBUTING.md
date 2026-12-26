@@ -391,7 +391,7 @@ This project uses a sophisticated session management system that supports both s
 
 ### Authentication Flow
 ```
-HTTP Request → extract_bearer_token() → @with_auth_context → set_request_token() → _get_client_by_token() → Session Cache/New Session → Tool Execution
+HTTP Request → extract_bearer_token() → @require_auth → set_request_token() → _get_client_by_token() → Session Cache/New Session → Tool Execution
 ```
 
 ### Development Notes

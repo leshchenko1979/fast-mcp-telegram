@@ -1010,7 +1010,7 @@ All error responses follow this consistent structure:
 ```
 
 **Common Error Types (tool-level):**
-- `AuthenticationError`: Invalid or missing Bearer token
+- **Authentication required**: missing or invalid Bearer token — the tool returns an auth-guidance result (`isError: true` with setup instructions) instead of raising an exception
 - `EntityNotFound`: Chat/user not found
 - `InvalidParameter`: Invalid input parameters
 - `TelegramError`: Telegram API errors

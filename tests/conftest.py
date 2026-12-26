@@ -291,14 +291,6 @@ def async_success_func():
     return async_mock_func
 
 
-@pytest.fixture
-def async_success_func_decorated(async_success_func):
-    """Async success function decorated with with_auth_context."""
-    from src.server_components.auth import with_auth_context
-
-    return with_auth_context(async_success_func)
-
-
 # Token verification helpers
 @pytest.fixture
 def token_verifier():

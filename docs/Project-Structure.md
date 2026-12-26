@@ -23,7 +23,6 @@ fast-mcp-telegram/
 │   │   ├── errors.py             # Error handling decorators
 │   │   ├── health.py             # Health endpoint registrar
 │   │   ├── mtproto_api.py        # MTProto API endpoint implementation
-│   │   ├── session_token_verifier.py  # Session token verification
 │   │   ├── tools_register.py     # Tool registrar
 │   │   └── web_setup.py          # Web setup routes registrar
 │   ├── templates/                # Web setup interface templates
@@ -150,8 +149,6 @@ fast-mcp-telegram/
   - Limitations for bot-operated sessions
 - **`src/server_components/errors.py`**: Error handling decorators
   - Standardized error handling for tools
-- **`src/server_components/session_token_verifier.py`**: Session token verification
-  - Token validation utilities
 
 ### Tool Implementations
 - **`src/tools/search/`**: `get_messages` implementation
