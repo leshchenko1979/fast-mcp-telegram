@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 import aiobotocore.session
@@ -101,6 +102,41 @@ _manager = _S3ClientManager()
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024  # 10MB
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20MB — reject corrupted runaway sessions
 _S3_KEY_RE = re.compile(r"^[a-zA-Z0-9._-]{1,256}$")
+
+# Negative-result cache for exists(). Without it, every request bearing an
+# unknown (but well-formed) token costs one S3 HEAD, so distinct-token traffic
+# multiplies S3 requests, latency and cost. Bounded and short-lived so a
+# session uploaded on another replica becomes visible quickly.
+_NEGATIVE_EXISTS_MAX = 1024
+_NEGATIVE_EXISTS_TTL_SECS = 30.0
+_negative_exists: dict[str, float] = {}
+
+
+def _cached_absent(token: str, now: float) -> bool:
+    """True if *token* was seen missing from S3 and the entry is still fresh."""
+    expires = _negative_exists.get(token)
+    if expires is None:
+        return False
+    if expires <= now:
+        _negative_exists.pop(token, None)
+        return False
+    return True
+
+
+def _remember_absent(token: str, now: float) -> None:
+    """Record *token* as absent from S3, keeping the cache bounded."""
+    if len(_negative_exists) >= _NEGATIVE_EXISTS_MAX:
+        for key in [k for k, exp in _negative_exists.items() if exp <= now]:
+            _negative_exists.pop(key, None)
+        while len(_negative_exists) >= _NEGATIVE_EXISTS_MAX:
+            oldest = min(_negative_exists, key=_negative_exists.__getitem__)
+            _negative_exists.pop(oldest, None)
+    _negative_exists[token] = now + _NEGATIVE_EXISTS_TTL_SECS
+
+
+def reset_negative_cache() -> None:
+    """Clear the negative exists() cache. Used in tests."""
+    _negative_exists.clear()
 
 
 # --- Module-level convenience functions (delegate to _manager) ---
@@ -232,6 +268,7 @@ async def upload(token: str, src: Path) -> None:
                 f"for token {token[:8]}..."
             )
         await client.put_object(Bucket=_manager._bucket, Key=_s3_key(token), Body=data)
+        _negative_exists.pop(token, None)
     except Exception as e:
         logger.warning(f"S3 upload failed for {token[:8]}...: {e}")
         raise
@@ -245,6 +282,27 @@ async def delete(token: str) -> None:
     except Exception as e:
         logger.warning(f"S3 delete failed for {token[:8]}...: {e}")
         raise
+
+
+async def exists(token: str) -> bool:
+    """Return True if a session object for *token* is stored in S3.
+
+    Negative results are cached briefly so repeated unknown-token requests do
+    not issue one S3 HEAD each.
+    """
+    now = time.monotonic()
+    if _cached_absent(token, now):
+        return False
+    client = await _get_client()
+    try:
+        await client.head_object(Bucket=_manager._bucket, Key=_s3_key(token))
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            _remember_absent(token, now)
+            return False
+        raise
+    _negative_exists.pop(token, None)
+    return True
 
 
 async def health_check() -> None:
