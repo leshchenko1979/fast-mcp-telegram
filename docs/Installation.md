@@ -283,6 +283,7 @@ AWS_SECRET_ACCESS_KEY=...
 ### How it works
 
 - **On first connect:** downloads `{token}.session` from S3 to local disk, verifies integrity
+- **Auth check:** a session whose local copy was evicted is still accepted — the bucket is checked (negative results cached ~30 s) and the session is downloaded again on first use
 - **On eviction/disconnect:** WAL-checkpoints the SQLite session file, uploads to S3
 - **On setup:** after QR/phone auth, session is uploaded to S3 immediately
 - **On setup_delete:** session is evicted (flush + upload), then deleted from S3
