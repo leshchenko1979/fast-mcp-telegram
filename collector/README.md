@@ -73,6 +73,35 @@ payloads, `413` above 16 KiB, and `429` above 20 reports per instance per day.
 The separate `feedback` table deduplicates exact payloads for 300 seconds.
 Acceptance logs include the message length, not the report text or contact.
 
+### Reading the feedback
+
+The table is written by `POST /v1/feedback` (ADR 0013) and read by
+`scripts/report_issue_poll.py` — a cron-driven reader that SELECTs the rows
+above a cursor, renders a short digest, and delivers it to a Telegram chat.
+Nothing else reads it; a row that lands there is invisible until that poller
+(or a human with `psql`) looks.
+
+```bash
+python3 scripts/report_issue_poll.py \
+  --chat -100123456789 \
+  --pg-cmd 'ssh apps docker exec -i postgres psql -U telemetry -d telemetry' \
+  --config-file ~/.opencrabs/profiles/ops/config.toml \
+  --state-file ~/.opencrabs/profiles/ops/state/feedback-cursor.json
+```
+
+The script **delivers the digest itself** and advances the cursor only after
+Telegram confirms the send (`ok: true`). A failed send exits 1 and leaves the
+cursor untouched so the next tick retries; a query failure exits 0 with no
+output so a scheduler never fires a turn on error text instead of on data.
+
+For schedulers that gate jobs on a condition, `--count` prints only the number
+of new rows (and nothing at all when there are none), so the job's trigger runs
+the expensive work only when there is something to report:
+
+```bash
+python3 scripts/report_issue_poll.py --count   # prints "3", or nothing
+```
+
 ## Local Development
 
 ```bash

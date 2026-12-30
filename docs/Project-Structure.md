@@ -81,7 +81,8 @@ fast-mcp-telegram/
 │   └── Project-Structure.md      # This file
 ├── scripts/                      # Deployment and utility scripts
 │   ├── sync-remote-config.sh     # Remote config synchronization script
-│   └── check-status.sh           # Health status check script
+│   ├── check-status.sh           # Health status check script
+│   └── report_issue_poll.py      # Collector feedback read-back → Telegram
 ├── .env.example                  # Environment template
 ├── docker-compose.yml            # Docker configuration
 ├── Dockerfile                    # Container build
@@ -268,6 +269,10 @@ fast-mcp-telegram/
   - Service restart
   - Error handling and logging
 - **`scripts/check-status.sh`**: Health status check script
+- **`scripts/report_issue_poll.py`**: Collector feedback read-back (ADR 0013)
+  - SELECTs `feedback` rows above a cursor and renders a digest
+  - Delivers to Telegram itself; advances the cursor only after a confirmed send
+  - `--count` gate prints the number of new rows for a scheduler trigger
 
 ## CI/CD
 
