@@ -35,6 +35,10 @@ RECEIVED = "2026-12-30T17:00:00+00:00"
 SQL_MARKER = "json_build_object"
 
 
+def _max_row_id(rows) -> int:
+    return max((int(row["id"]) for row in rows), default=0)
+
+
 # --------------------------------------------------------------------------
 # fakes
 # --------------------------------------------------------------------------
@@ -58,15 +62,23 @@ def make_row(row_id: int, **overrides) -> dict:
 class FakeQuery:
     """Stands in for ``subprocess.run`` — captures argv/stdin, emits JSONL."""
 
-    def __init__(self, rows=(), returncode=0, stderr=""):
+    def __init__(self, rows=(), returncode=0, stderr="", max_id=None):
         self.rows = list(rows)
         self.returncode = returncode
         self.stderr = stderr
+        self.max_id = max_id
         self.calls: list[dict] = []
 
     def __call__(self, argv, **kwargs):
         self.calls.append({"argv": argv, **kwargs})
-        stdout = "\n".join(json.dumps(row) for row in self.rows)
+        sql = kwargs.get("input", "")
+        if "max(id)" in sql:
+            # psql with -t -A prints a bare integer for the adoption query.
+            stdout = str(
+                self.max_id if self.max_id is not None else _max_row_id(self.rows)
+            )
+        else:
+            stdout = "\n".join(json.dumps(row) for row in self.rows)
         return subprocess.CompletedProcess(
             argv, self.returncode, stdout=stdout, stderr=self.stderr
         )
@@ -141,7 +153,7 @@ def seed_cursor(state_file: Path, last_id: int) -> Path:
 
     Every delivery test seeds a cursor on purpose: what a *missing* cursor
     file means is pinned by exactly one test
-    (``test_missing_state_file_starts_from_zero``) so a change to that
+    (``test_missing_state_file_adopts_max_id``) so a change to that
     contract breaks one named test instead of a dozen incidental ones.
     """
     state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -397,21 +409,34 @@ def test_corrupt_cursor_re_reports_from_zero(monkeypatch, state_file, capsys):
 # --------------------------------------------------------------------------
 
 
-def test_missing_state_file_starts_from_zero(monkeypatch, state_file, capsys):
-    """No cursor file yet ⇒ last_id 0 ⇒ every stored row is new.
+def test_missing_state_file_adopts_max_id(monkeypatch, state_file, capsys):
+    """No cursor file yet ⇒ adopt the current max(id), deliver nothing.
 
-    This is the behaviour the parent lane has flagged as due to change (a
-    fresh install must adopt the current max(id) instead of re-delivering
-    the entire backlog), so it is the ONLY test that depends on it.
+    A fresh install must NOT treat "no cursor" as "nothing reported yet":
+    that replays the entire stored backlog into the chat on the first tick.
+    The first run seeds the cursor at max(id) and stays silent; rows inserted
+    after that are reported normally.
     """
     assert not state_file.exists()
     query = FakeQuery([make_row(70)])
 
-    rc = run_main(monkeypatch, state_file, ["--count"], query)
+    rc = run_main(monkeypatch, state_file, ["--chat", "1"], query)
 
     assert rc == 0
-    assert "WHERE id > 0" in query.sql
-    assert capsys.readouterr().out == "1\n"
+    assert "max(id)" in query.sql
+    assert json.loads(state_file.read_text()) == {"last_id": 70}
+    assert capsys.readouterr().out == ""
+
+
+def test_dry_run_with_missing_cursor_does_not_seed_it(monkeypatch, state_file, capsys):
+    """--dry-run stays read-only: it must show the backlog, not swallow it."""
+    query = FakeQuery([make_row(70)])
+
+    rc = run_main(monkeypatch, state_file, ["--dry-run"], query)
+
+    assert rc == 0
+    assert not state_file.exists()
+    assert "#70" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------
@@ -721,7 +746,15 @@ def test_non_json_lines_from_psql_are_skipped(monkeypatch, state_file, capsys):
     assert capsys.readouterr().out == "1\n"
 
 
-def test_digest_is_capped_below_the_telegram_limit(monkeypatch, state_file, capsys):
+def test_oversized_batch_pages_instead_of_dropping_reports(
+    monkeypatch, state_file, capsys
+):
+    """A batch too long for one message is split across runs, never truncated.
+
+    This is the regression for the defect where a full page composed to ~25k
+    chars, Telegram kept the first 4000, and the cursor jumped to the last id —
+    reports 5..20 were consumed without ever being shown.
+    """
     seed_cursor(state_file, 99)
     rows = [
         make_row(i, message="y" * poll.DEFAULT_MESSAGE_MAX) for i in range(100, 105)
@@ -740,5 +773,86 @@ def test_digest_is_capped_below_the_telegram_limit(monkeypatch, state_file, caps
     assert rc == 0
     sent = telegram.sent_body["text"]
     assert len(sent) <= poll.TELEGRAM_MAX_CHARS
-    assert json.loads(state_file.read_text(encoding="utf-8")) == {"last_id": 104}
-    assert capsys.readouterr().out.strip() == poll.compose(rows).strip()
+    # The cursor stops at the last report actually in the message …
+    advanced = json.loads(state_file.read_text(encoding="utf-8"))["last_id"]
+    assert 100 <= advanced < 104
+    assert f"#{advanced}" in sent
+    # … and the ones left over are announced, not silently lost.
+    assert "more report(s)" in sent
+
+
+def test_second_run_delivers_the_remainder(monkeypatch, state_file, capsys):
+    """The rows paged out of run one arrive in run two — none skipped."""
+    seed_cursor(state_file, 99)
+    rows = [
+        make_row(i, message="y" * poll.DEFAULT_MESSAGE_MAX) for i in range(100, 105)
+    ]
+
+    first = FakeTelegram()
+    rc = run_main(
+        monkeypatch,
+        state_file,
+        ["--chat", "-100123", "--token", "T0K"],
+        FakeQuery(rows),
+        first,
+    )
+    assert rc == 0
+    after_first = json.loads(state_file.read_text(encoding="utf-8"))["last_id"]
+
+    remaining = [row for row in rows if row["id"] > after_first]
+    assert remaining, "the batch must not have fit in one message"
+
+    fake_second = FakeTelegram()
+    rc = run_main(
+        monkeypatch,
+        state_file,
+        ["--chat", "-100123", "--token", "T0K"],
+        FakeQuery(remaining),
+        fake_second,
+    )
+    assert rc == 0
+    assert after_first < json.loads(state_file.read_text(encoding="utf-8"))["last_id"]
+    covered = first.sent_body["text"] + fake_second.sent_body["text"]
+    for row in rows:
+        assert f"#{row['id']}" in covered
+
+
+def test_single_oversized_report_is_shrunk_not_refused(monkeypatch, state_file, capsys):
+    """One report longer than the budget still goes out, truncated, so the
+    cursor can advance instead of retrying the same row forever."""
+    seed_cursor(state_file, 99)
+    rows = [make_row(100, message="z" * 20000)]
+    telegram = FakeTelegram()
+
+    rc = run_main(
+        monkeypatch,
+        state_file,
+        ["--chat", "-100123", "--token", "T0K"],
+        FakeQuery(rows),
+        telegram,
+    )
+
+    assert rc == 0
+    assert len(telegram.sent_body["text"]) <= poll.TELEGRAM_MAX_CHARS
+    assert json.loads(state_file.read_text(encoding="utf-8")) == {"last_id": 100}
+
+
+def test_send_refuses_to_truncate_an_oversized_payload():
+    """Transport guard: a payload over the limit raises instead of slicing."""
+    with pytest.raises(RuntimeError, match="refusing to truncate"):
+        poll.send_telegram("T0K", "1", "x" * (poll.TELEGRAM_MAX_CHARS + 1))
+
+
+def test_pg_cmd_keeps_quoted_arguments_intact(monkeypatch, state_file):
+    """shlex, not str.split: a quoted arg must reach the child as one token."""
+    seed_cursor(state_file, 40)
+    query = FakeQuery([make_row(41)])
+
+    run_main(
+        monkeypatch,
+        state_file,
+        ["--count", "--pg-cmd", "ssh apps psql -F '|' -t -A"],
+        query,
+    )
+
+    assert query.last_argv == ["ssh", "apps", "psql", "-F", "|", "-t", "-A"]

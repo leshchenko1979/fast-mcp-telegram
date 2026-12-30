@@ -18,6 +18,12 @@ cursor therefore advances only after a confirmed ``sendMessage`` with
 ``ok: true``; a failed send returns 1 and leaves the cursor untouched so the
 next tick retries.
 
+NO REPORT IS EVER SKIPPED. The digest is built to fit Telegram's limit, and the
+cursor advances only to the last report actually included — a batch that does
+not fit is split across runs rather than truncated. A fresh install with no
+cursor file adopts the current ``max(id)`` so the first run does not replay the
+whole stored backlog into a chat.
+
 A ``--count`` mode exists for schedulers whose jobs can be gated on a
 condition: run ``--count`` first, and start the expensive work only when it
 prints a non-zero number. It prints nothing when there is nothing new.
@@ -43,7 +49,11 @@ environment; nothing about any particular host is compiled in.
                   / --config-file F      a TOML file whose [channels.telegram]
                                          `token = "..."` is used
   --state-file    / $FEEDBACK_STATE_FILE cursor path (default: XDG state dir)
-  --limit         maximum rows per run (default 20)
+  --limit         maximum rows fetched per run (default 20)
+  --max-message   per-report character cap inside the digest (default 1200)
+
+``--pg-cmd`` is split with ``shlex``, so quoted arguments survive:
+``--pg-cmd "ssh apps docker exec -i postgres psql -U telemetry -d telemetry -t -A"``.
 
 Pointing it at a remote collector is just a different --pg-cmd, e.g.
 
@@ -63,6 +73,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -74,6 +85,10 @@ DEFAULT_PG_CMD = "psql -U telemetry -d telemetry"
 DEFAULT_LIMIT = 20
 DEFAULT_MESSAGE_MAX = 1200
 TELEGRAM_MAX_CHARS = 4000
+# Telegram rejects anything over 4096. Leave room for the header and a margin, so
+# the transport never silently truncates a digest the caller believes it sent
+# whole — a truncated send whose cursor still advances loses reports forever.
+DEFAULT_DIGEST_MAX = 3800
 
 
 # --------------------------------------------------------------------------
@@ -127,19 +142,30 @@ def resolve_token(args: argparse.Namespace) -> str:
 # --------------------------------------------------------------------------
 
 
-def load_last_id(state_file: Path) -> int:
-    """Highest id already reported. A missing or corrupt cursor means 0.
+def read_cursor(state_file: Path) -> tuple[int, bool]:
+    """Return ``(last_id, known)``.
 
-    Reporting a row twice is acceptable; skipping one silently is not, so a
-    damaged cursor deliberately re-reports rather than guessing.
+    ``known`` is False only when the cursor file does not exist, which is a
+    fresh install and NOT the same question as "nothing has been reported".
+    ``main`` adopts the current ``max(id)`` in that case; treating it as 0 would
+    dump the entire stored backlog into a chat on the first tick.
+
+    A cursor that exists but cannot be parsed keeps the old, safe answer of 0:
+    reporting a row twice is acceptable, skipping one silently is not, so a
+    damaged cursor re-reports rather than guessing.
     """
     try:
         payload = json.loads(state_file.read_text(encoding="utf-8")) or {}
-        return int(payload.get("last_id", 0))
+        return int(payload.get("last_id", 0)), True
     except FileNotFoundError:
-        return 0
+        return 0, False
     except (OSError, ValueError, TypeError):
-        return 0
+        return 0, True
+
+
+def load_last_id(state_file: Path) -> int:
+    """Highest id already reported (0 when absent or damaged)."""
+    return read_cursor(state_file)[0]
 
 
 def save_last_id(state_file: Path, last_id: int) -> None:
@@ -170,7 +196,7 @@ def run_query(pg_cmd: str, sql: str, timeout: int = 60) -> str:
     """
     try:
         proc = subprocess.run(
-            pg_cmd.split(),
+            shlex.split(pg_cmd),
             input=sql + "\n",
             capture_output=True,
             text=True,
@@ -183,6 +209,16 @@ def run_query(pg_cmd: str, sql: str, timeout: int = 60) -> str:
         detail = (proc.stderr or proc.stdout).strip()[:400]
         raise RuntimeError(detail or f"{pg_cmd} exited {proc.returncode}")
     return proc.stdout
+
+
+def fetch_max_id(pg_cmd: str) -> int:
+    """Highest feedback id in the table (0 when it is empty)."""
+    raw = run_query(pg_cmd, "SELECT COALESCE(max(id), 0) FROM feedback")
+    for line in reversed(raw.splitlines()):
+        stripped = line.strip()
+        if stripped.isdigit():
+            return int(stripped)
+    return 0
 
 
 def fetch_new(pg_cmd: str, last_id: int, limit: int) -> list[dict]:
@@ -212,37 +248,95 @@ def fetch_new(pg_cmd: str, last_id: int, limit: int) -> list[dict]:
 # --------------------------------------------------------------------------
 
 
-def compose(rows: list[dict], message_max: int = DEFAULT_MESSAGE_MAX) -> str:
-    """Render the digest. Length-capped so one verbose report cannot crowd out
-    the others and so Telegram's 4096-char limit is never the thing that fails.
-    """
-    lines = [f"New feedback ({len(rows)} report(s))", ""]
-    for row in rows:
-        message = (row.get("message") or "").strip()
-        if len(message) > message_max:
-            message = message[:message_max] + " …"
-        who = " · ".join(
-            part
-            for part in (
-                row.get("ver") and f"ver {row['ver']}",
-                row.get("os"),
-                row.get("contact") and f"contact: {row['contact']}",
-            )
-            if part
+def _render_block(row: dict, message_max: int) -> list[str]:
+    """One report as digest lines (header, indented body, blank)."""
+    message = (row.get("message") or "").strip()
+    if len(message) > message_max:
+        message = message[:message_max] + " …"
+    who = " · ".join(
+        part
+        for part in (
+            row.get("ver") and f"ver {row['ver']}",
+            row.get("os"),
+            row.get("contact") and f"contact: {row['contact']}",
         )
-        header = f"#{row.get('id')} — {row.get('received_at', '?')}"
-        lines.append(header + (f" — {who}" if who else ""))
-        lines.append(f"   {message or '(empty message)'}")
-        lines.append("")
-    return "\n".join(lines).rstrip()
+        if part
+    )
+    header = f"#{row.get('id')} — {row.get('received_at', '?')}"
+    return [
+        header + (f" — {who}" if who else ""),
+        f"   {message or '(empty message)'}",
+        "",
+    ]
+
+
+def _digest_header(count: int) -> str:
+    return f"New feedback ({count} report(s))"
+
+
+def compose_bounded(
+    rows: list[dict],
+    message_max: int = DEFAULT_MESSAGE_MAX,
+    budget: int = DEFAULT_DIGEST_MAX,
+) -> tuple[str, list[dict]]:
+    """Render as many reports as fit in *budget*; return ``(text, included)``.
+
+    Reports that do not fit are NOT dropped. The caller advances the cursor only
+    to the last *included* id, so the remainder is the next run's batch. Without
+    this a full page (20 rows x 1200 chars) composed to ~25k chars, Telegram kept
+    the first 4000, and reports 5..20 vanished while the cursor jumped past them —
+    the module docstring's own "never consumed without being shown" broken.
+
+    At least one report is always included, even when it alone exceeds *budget*:
+    otherwise the cursor could never advance and the run would retry the same
+    oversized row forever. Such a single report is truncated to fit instead.
+    """
+    reserve = len(_digest_header(0)) + 60  # room for the "and N more" trailer
+    included: list[dict] = []
+    lines: list[str] = []
+    for row in rows:
+        block = _render_block(row, message_max)
+        if len("\n".join(lines + block)) + reserve > budget:
+            if included:
+                break  # the rest is the next batch
+            # A single oversized report: shrink only its body until the block fits.
+            overhead = (
+                len("\n".join(lines))
+                + len(block[0])
+                + len(block[2])
+                + len(_digest_header(1))
+                + reserve
+            )
+            block = _render_block(row, max(0, budget - overhead))
+        lines.extend(block)
+        included.append(row)
+    text = "\n".join([_digest_header(len(included)), "", *lines]).rstrip()
+    remaining = len(rows) - len(included)
+    if remaining > 0:
+        text += f"\n\n… and {remaining} more report(s) — the next run picks them up"
+    return text, included
+
+
+def compose(rows: list[dict], message_max: int = DEFAULT_MESSAGE_MAX) -> str:
+    """Render the whole digest, uncapped in length."""
+    return compose_bounded(rows, message_max, budget=len(rows) * (message_max + 400))[0]
 
 
 def send_telegram(token: str, chat_id: str, text: str, timeout: int = 30) -> None:
-    """POST the digest; raise unless Telegram answered ok: true."""
+    """POST the digest; raise unless Telegram answered ok: true.
+
+    Refuses an oversized payload instead of slicing it: a truncated send that
+    still reports success would advance the cursor past reports nobody saw.
+    """
+    if len(text) > TELEGRAM_MAX_CHARS:
+        raise RuntimeError(
+            f"digest is {len(text)} chars, over Telegram's {TELEGRAM_MAX_CHARS} limit;"
+            " refusing to truncate (the cursor must not advance past unseen rows)"
+        )
     body = json.dumps(
         {
             "chat_id": chat_id,
-            "text": text[:TELEGRAM_MAX_CHARS],
+            "text": text,
             "disable_web_page_preview": True,
         }
     ).encode("utf-8")
@@ -328,7 +422,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     state_file = Path(args.state_file)
-    last_id = load_last_id(state_file)
+    last_id, cursor_known = read_cursor(state_file)
+    read_only = args.dry_run or args.print_only
+
+    if not cursor_known and not read_only:
+        # Fresh install: adopt the current max instead of treating the absence as
+        # "nothing reported yet", which would replay the whole backlog into a
+        # chat. --dry-run / --print-only stay read-only so it can still be seen.
+        try:
+            adopted = fetch_max_id(args.pg_cmd)
+        except Exception as exc:
+            print(f"report_issue_poll: cannot read feedback: {exc}", file=sys.stderr)
+            return 0
+        save_last_id(state_file, adopted)
+        print(
+            f"report_issue_poll: no cursor at {state_file}; adopted max(id)="
+            f"{adopted} — existing rows are treated as already seen",
+            file=sys.stderr,
+        )
+        return 0
 
     try:
         rows = fetch_new(args.pg_cmd, last_id, args.limit)
@@ -344,7 +456,9 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         return 0
 
-    digest = compose(rows, args.max_message)
+    # Advance only to the last id actually put in the digest: anything the length
+    # budget pushed out stays for the next run instead of being skipped forever.
+    digest, included = compose_bounded(rows, args.max_message)
     print(digest)
 
     if args.dry_run or args.print_only:
@@ -366,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    save_last_id(state_file, max(int(row["id"]) for row in rows))
+    save_last_id(state_file, max(int(row["id"]) for row in included))
     return 0
 
 
